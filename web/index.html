@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FreeSWITCH 内网管理台</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>FreeSWITCH 管理台</h1>
+        <div class="subtitle" id="headerMeta">仅限内网 IPv4 访问</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <label class="toggle-chip" title="每 5 秒自动刷新状态">
+        <input type="checkbox" id="autoRefreshToggle" checked>
+        <span>自动刷新</span>
+      </label>
+      <button class="btn btn-secondary" id="btnReloadXML">reloadxml</button>
+      <button class="btn btn-secondary" id="btnReloadACL">reloadacl</button>
+      <button class="btn btn-primary" id="btnRefreshNow">刷新</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview">总览与状态</button>
+    <button class="tab" data-tab="users">分机用户</button>
+    <button class="tab" data-tab="gateways">跨服网关</button>
+    <button class="tab" data-tab="configs">XML 配置</button>
+    <button class="tab" data-tab="logs">日志与控制台</button>
+  </nav>
+
+  <main class="container">
+    <div id="toastArea" class="toast-area"></div>
+    <div id="warningBanner" class="banner banner-warn hidden"></div>
+
+    <!-- Overview Tab -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="kpi-grid">
+        <div class="card kpi">
+          <div class="kpi-label">FreeSWITCH 运行时间</div>
+          <div class="kpi-value" id="kpiUptime">-</div>
+          <div class="kpi-sub" id="kpiVersion">-</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">在线终端</div>
+          <div class="kpi-value" id="kpiRegs">0</div>
+          <div class="kpi-sub" id="kpiDomain">默认域: -</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">当前活跃通话</div>
+          <div class="kpi-value" id="kpiChannels">0</div>
+          <div class="kpi-sub" id="kpiSessions">-</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">TLS 证书剩余</div>
+          <div class="kpi-value" id="kpiTlsDays">-</div>
+          <div class="kpi-sub" id="kpiTlsSub">-</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>系统服务健康</h2>
+          <span class="muted" id="lastUpdated">-</span>
+        </div>
+        <div id="servicesBar" class="services-bar"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>SIP Profiles</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>名称</th>
+                <th>监听/地址</th>
+                <th>状态</th>
+                <th class="right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="profilesBody">
+              <tr><td colspan="4" class="empty">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>在线注册终端</h2>
+          <span class="muted" id="regCountLabel">0 台</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Profile</th>
+                <th>分机账号</th>
+                <th>客户端 Agent</th>
+                <th>远端 IP:Port</th>
+                <th>P2PMux</th>
+                <th>Ping</th>
+                <th>过期剩余</th>
+                <th class="right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="regsBody">
+              <tr><td colspan="8" class="empty">暂无在线终端</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>活跃通话通道</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>方向</th>
+                <th>主叫</th>
+                <th>被叫</th>
+                <th>状态</th>
+                <th>编码</th>
+                <th>创建时间</th>
+                <th class="right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="channelsBody">
+              <tr><td colspan="7" class="empty">当前无活跃通话</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Users Tab -->
+    <section id="tab-users" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>分机用户管理</h2>
+          <div class="header-tools">
+            <input type="search" id="userSearch" class="input" placeholder="搜索分机号 / 名称 / Context">
+            <button class="btn btn-primary" id="btnNewUser">+ 新增分机</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>分机 ID</th>
+                <th>在线状态</th>
+                <th>显示名称</th>
+                <th>Caller ID</th>
+                <th>Context</th>
+                <th>密码</th>
+                <th>文件</th>
+                <th class="right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="usersBody">
+              <tr><td colspan="8" class="empty">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Gateways Tab -->
+    <section id="tab-gateways" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>跨服 TLS 网关管理</h2>
+            <div class="muted">管理 <code>sip_profiles/internal/</code> 与 <code>internal-ipv6/</code> 下的网关 XML，保存后自动热重载并 <code>rescan</code></div>
+          </div>
+          <button class="btn btn-primary" id="btnNewGateway">+ 新增网关</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Profile</th>
+                <th>网关名称</th>
+                <th>Realm / Proxy</th>
+                <th>用户名</th>
+                <th>传输</th>
+                <th>实时状态</th>
+                <th>Context</th>
+                <th class="right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="gatewaysBody">
+              <tr><td colspan="8" class="empty">暂无网关配置</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Configs Tab -->
+    <section id="tab-configs" class="tab-panel">
+      <div class="editor-layout">
+        <div class="card config-list-card">
+          <div class="card-header">
+            <h2>可编辑 XML 文件</h2>
+            <button class="btn btn-sm btn-secondary" id="btnReloadConfigList">刷新</button>
+          </div>
+          <div id="configList" class="config-list"></div>
+        </div>
+        <div class="card config-editor-card">
+          <div class="card-header">
+            <div>
+              <h2 id="editorTitle">请选择左侧文件</h2>
+              <div class="muted" id="editorMeta">保存前会自动校验 XML 语法并生成备份</div>
+            </div>
+            <div class="header-tools">
+              <select id="backupSelect" class="input input-sm">
+                <option value="">历史备份...</option>
+              </select>
+              <button class="btn btn-sm btn-secondary" id="btnRestoreBackup" disabled>回滚</button>
+            </div>
+          </div>
+          <textarea id="xmlEditor" class="code-editor" spellcheck="false" placeholder="从左侧选择一个 XML 文件开始编辑..."></textarea>
+          <div class="editor-footer">
+            <div class="checkbox-row">
+              <label><input type="checkbox" id="cfgReloadXML" checked> 保存后 reloadxml</label>
+              <label><input type="checkbox" id="cfgReloadACL"> 保存后 reloadacl</label>
+            </div>
+            <button class="btn btn-primary" id="btnSaveConfig" disabled>校验并保存</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Logs & Console Tab -->
+    <section id="tab-logs" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>快捷 fs_cli 控制台</h2>
+          <div class="header-tools">
+            <button class="btn btn-sm btn-secondary" id="btnSipTraceOn">开启 siptrace</button>
+            <button class="btn btn-sm btn-secondary" id="btnSipTraceOff">关闭 siptrace</button>
+          </div>
+        </div>
+        <div class="quick-cmds">
+          <button class="chip" data-cmd="status">status</button>
+          <button class="chip" data-cmd="sofia status">sofia status</button>
+          <button class="chip" data-cmd="sofia status profile internal-ipv6 reg">reg (v6)</button>
+          <button class="chip" data-cmd="sofia status profile internal reg">reg (v4)</button>
+          <button class="chip" data-cmd="show channels">show channels</button>
+          <button class="chip" data-cmd="show calls">show calls</button>
+          <button class="chip" data-cmd="reloadxml">reloadxml</button>
+        </div>
+        <form id="cliForm" class="cli-bar">
+          <input type="text" id="cliInput" class="input mono" placeholder="输入 fs_cli 命令，例如: sofia status">
+          <button type="submit" class="btn btn-primary">执行</button>
+        </form>
+        <pre id="cliOutput" class="console-out">等待执行命令...</pre>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>FreeSWITCH 日志</h2>
+          <div class="header-tools">
+            <input type="search" id="logQuery" class="input input-sm" placeholder="关键词过滤 (如 ERR / 1001)">
+            <select id="logLines" class="input input-sm">
+              <option value="100">最近 100 行</option>
+              <option value="250" selected>最近 250 行</option>
+              <option value="500">最近 500 行</option>
+            </select>
+            <button class="btn btn-sm btn-primary" id="btnLoadLogs">刷新日志</button>
+          </div>
+        </div>
+        <div class="muted log-meta" id="logMeta">-</div>
+        <div id="logBox" class="log-box">点击“刷新日志”加载内容...</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- User Modal -->
+  <div id="userModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="userModalTitle">新增分机</h3>
+        <button class="btn-icon" data-close="userModal">×</button>
+      </div>
+      <form id="userForm" class="form-grid">
+        <label>
+          <span>分机 ID *</span>
+          <input type="text" id="uId" class="input" required pattern="[a-zA-Z0-9._\-]{1,64}" placeholder="如 1003 或 trunk_from_b">
+        </label>
+        <label>
+          <span>密码 <small id="uPassHint" class="muted">(必填)</small></span>
+          <div class="inline-field">
+            <input type="text" id="uPass" class="input mono" placeholder="留空表示保持原密码（编辑时）">
+            <button type="button" class="btn btn-secondary" id="btnGenPass">随机生成</button>
+          </div>
+        </label>
+        <label>
+          <span>显示名称 (Caller ID Name)</span>
+          <input type="text" id="uCidName" class="input" placeholder="默认 User <ID>">
+        </label>
+        <label>
+          <span>主叫号码 (Caller ID Number)</span>
+          <input type="text" id="uCidNum" class="input" placeholder="默认等于分机 ID">
+        </label>
+        <label>
+          <span>Context</span>
+          <input type="text" id="uCtx" class="input" value="default" placeholder="default / from_peer_trunk">
+        </label>
+        <label>
+          <span>Account Code</span>
+          <input type="text" id="uAccount" class="input" placeholder="默认等于分机 ID">
+        </label>
+        <label class="full">
+          <span>Toll Allow</span>
+          <input type="text" id="uToll" class="input" value="domestic,international,local">
+        </label>
+        <div class="full checkbox-row">
+          <label><input type="checkbox" id="uVm"> 启用语音信箱 (vm-enabled)</label>
+          <label><input type="checkbox" id="uFlush" checked> 保存后踢掉旧注册 (改密码时推荐)</label>
+        </div>
+        <div class="full modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="userModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存并 reloadxml</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Gateway Modal -->
+  <div id="gwModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="gwModalTitle">新增跨服网关</h3>
+        <button class="btn-icon" data-close="gwModal">×</button>
+      </div>
+      <form id="gwForm" class="form-grid">
+        <label>
+          <span>所属 Profile *</span>
+          <select id="gProfile" class="input">
+            <option value="internal">internal (IPv4 TLS)</option>
+            <option value="internal-ipv6">internal-ipv6 (IPv6 TLS)</option>
+          </select>
+        </label>
+        <label>
+          <span>网关名称 *</span>
+          <input type="text" id="gName" class="input" required pattern="[a-zA-Z0-9._\-]{1,64}" placeholder="如 peer_b">
+        </label>
+        <label>
+          <span>Realm *</span>
+          <input type="text" id="gRealm" class="input" required placeholder="如 sip.b.example.com">
+        </label>
+        <label>
+          <span>Proxy</span>
+          <input type="text" id="gProxy" class="input" placeholder="默认同 Realm">
+        </label>
+        <label>
+          <span>认证用户名</span>
+          <input type="text" id="gUser" class="input" placeholder="如 trunk_from_a">
+        </label>
+        <label>
+          <span>密码 <small id="gPassHint" class="muted">(编辑留空保留)</small></span>
+          <input type="text" id="gPass" class="input mono" placeholder="强密码">
+        </label>
+        <label>
+          <span>传输协议</span>
+          <select id="gTransport" class="input">
+            <option value="tls">tls</option>
+            <option value="tcp">tcp</option>
+            <option value="udp">udp</option>
+          </select>
+        </label>
+        <label>
+          <span>Context</span>
+          <input type="text" id="gCtx" class="input" value="from_peer_trunk">
+        </label>
+        <label>
+          <span>Expire Seconds</span>
+          <input type="text" id="gExpire" class="input" value="300">
+        </label>
+        <label>
+          <span>Ping 间隔 (秒)</span>
+          <input type="text" id="gPing" class="input" value="30">
+        </label>
+        <div class="full checkbox-row">
+          <label><input type="checkbox" id="gRegister" checked> register=true</label>
+          <label><input type="checkbox" id="gCidFrom" checked> caller-id-in-from=true</label>
+        </div>
+        <div class="full modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="gwModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存并 rescan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Token Modal -->
+  <div id="tokenModal" class="modal hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>需要管理令牌</h3>
+      </div>
+      <form id="tokenForm" class="form-grid">
+        <label class="full">
+          <span>Admin Token</span>
+          <input type="password" id="tokenInput" class="input" required placeholder="输入启动参数 -token 的值">
+        </label>
+        <div class="full modal-footer">
+          <button type="submit" class="btn btn-primary">登录</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

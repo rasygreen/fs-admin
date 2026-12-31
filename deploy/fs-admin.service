@@ -1,0 +1,19 @@
+[Unit]
+Description=FreeSWITCH LAN IPv4 Web Admin Panel
+After=network-online.target freeswitch.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/fs-admin
+ExecStart=/usr/local/bin/fs-admin
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/usr/local/freeswitch/etc/freeswitch
+ReadOnlyPaths=/usr/local/freeswitch/var/log/freeswitch /usr/local/freeswitch/bin
+
+[Install]
+WantedBy=multi-user.target

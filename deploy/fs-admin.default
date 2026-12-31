@@ -1,0 +1,17 @@
+# Default configuration for fs-admin (FreeSWITCH LAN IPv4 Web Admin Panel)
+# Modify and run: sudo systemctl restart fs-admin
+
+# Auto-detect private RFC1918 IPv4 on this interface when FS_ADMIN_LISTEN is empty
+FS_ADMIN_IFACE=eth0
+FS_ADMIN_PORT=8088
+
+# Optional explicit bind address (never use wildcard :8088 or 0.0.0.0)
+# FS_ADMIN_LISTEN=192.168.1.10:8088
+
+# FreeSWITCH paths
+FS_ADMIN_CONF=/usr/local/freeswitch/etc/freeswitch
+FS_ADMIN_CLI=/usr/local/freeswitch/bin/fs_cli
+FS_ADMIN_LOG=/usr/local/freeswitch/var/log/freeswitch/freeswitch.log
+
+# Optional access token required for /api/* requests
+# FS_ADMIN_TOKEN=change-me
