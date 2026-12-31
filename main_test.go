@@ -37,15 +37,19 @@ func TestIsRFC1918OrLoopbackIPv4(t *testing.T) {
 }
 
 func TestResolveListenAddrRejectsWildcard(t *testing.T) {
-	if _, _, err := resolveListenAddr(":8088", "eth0", 8088); err == nil {
-		t.Fatal("expected error for wildcard :8088")
+	if _, _, err := resolveListenAddr(":61842", "eth0", 61842); err == nil {
+		t.Fatal("expected error for wildcard :61842")
 	}
-	netw, addr, err := resolveListenAddr("192.168.1.10:8088", "eth0", 8088)
+	netw, addr, err := resolveListenAddr("192.168.1.10:61842", "eth0", 61842)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if netw != "tcp4" || addr != "192.168.1.10:8088" {
-		t.Fatalf("got (%s, %s), want (tcp4, 192.168.1.10:8088)", netw, addr)
+	if netw != "tcp4" || addr != "192.168.1.10:61842" {
+		t.Fatalf("got (%s, %s), want (tcp4, 192.168.1.10:61842)", netw, addr)
+	}
+	t.Setenv("FS_ADMIN_PORT", "")
+	if got := envOrDefaultInt("FS_ADMIN_PORT", 61842); got != 61842 {
+		t.Fatalf("envOrDefaultInt default = %d, want 61842", got)
 	}
 }
 
@@ -289,5 +293,81 @@ func TestHTTPAPIAndSecurityMiddleware(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"pw"`) {
 		t.Fatalf("unexpected list response: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAuthRateLimiting(t *testing.T) {
+	tmp := t.TempDir()
+	app := &App{
+		fs:          NewFSClient(filepath.Join(tmp, "fs_cli")),
+		store:       NewConfigStore(tmp),
+		logPath:     filepath.Join(tmp, "freeswitch.log"),
+		listenAddr:  "127.0.0.1:61842",
+		authEnabled: true,
+		services:    []string{},
+	}
+	handler, err := newAppHandler(app, false, "real-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty token should return 401 repeatedly without triggering 429.
+	for i := 0; i < 6; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+		req.RemoteAddr = "192.168.1.60:11111"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("empty token attempt %d: got %d, want 401", i+1, rec.Code)
+		}
+	}
+
+	// 3 wrong tokens followed by valid token resets counter.
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+		req.RemoteAddr = "192.168.1.61:11111"
+		req.Header.Set("X-Admin-Token", "wrong")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("reset test wrong %d: got %d, want 401", i+1, rec.Code)
+		}
+	}
+	reqOK := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+	reqOK.RemoteAddr = "192.168.1.61:11111"
+	reqOK.Header.Set("X-Admin-Token", "real-secret")
+	recOK := httptest.NewRecorder()
+	handler.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("valid token should reset counter: got %d", recOK.Code)
+	}
+
+	// 5 wrong tokens from same IP trigger 429 on 5th attempt and subsequent requests.
+	for i := 1; i <= 5; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+		req.RemoteAddr = "192.168.1.62:22222"
+		req.Header.Set("X-Admin-Token", "guess")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		want := http.StatusUnauthorized
+		if i == 5 {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("attempt %d: got %d, want %d", i, rec.Code, want)
+		}
+		if i == 5 && rec.Header().Get("Retry-After") == "" {
+			t.Fatal("expected Retry-After header on 429")
+		}
+	}
+
+	// Different LAN IP with valid token is unaffected.
+	reqOther := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+	reqOther.RemoteAddr = "192.168.1.63:33333"
+	reqOther.Header.Set("X-Admin-Token", "real-secret")
+	recOther := httptest.NewRecorder()
+	handler.ServeHTTP(recOther, reqOther)
+	if recOther.Code != http.StatusOK {
+		t.Fatalf("other LAN IP got %d, want 200", recOther.Code)
 	}
 }

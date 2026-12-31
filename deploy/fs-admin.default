@@ -3,15 +3,15 @@
 
 # Auto-detect private RFC1918 IPv4 on this interface when FS_ADMIN_LISTEN is empty
 FS_ADMIN_IFACE=eth0
-FS_ADMIN_PORT=8088
+FS_ADMIN_PORT=61842
 
-# Optional explicit bind address (never use wildcard :8088 or 0.0.0.0)
-# FS_ADMIN_LISTEN=192.168.1.10:8088
+# Optional explicit bind address (never use wildcard :61842 or 0.0.0.0)
+# FS_ADMIN_LISTEN=192.168.1.10:61842
 
 # FreeSWITCH paths
 FS_ADMIN_CONF=/usr/local/freeswitch/etc/freeswitch
 FS_ADMIN_CLI=/usr/local/freeswitch/bin/fs_cli
 FS_ADMIN_LOG=/usr/local/freeswitch/var/log/freeswitch/freeswitch.log
 
-# Optional access token required for /api/* requests
+# Access password required for /api/* requests (auto-generated on first deb install if empty)
 # FS_ADMIN_TOKEN=change-me

@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -150,8 +151,86 @@ func extractRemoteIP(remoteAddr string) net.IP {
 	return net.ParseIP(strings.Trim(host, "[]"))
 }
 
+const (
+	authFailWindow   = 5 * time.Minute
+	authMaxFailures  = 5
+	authLockDuration = 60 * time.Second
+)
+
+type authAttempt struct {
+	failures    int
+	firstFail   time.Time
+	lockedUntil time.Time
+}
+
+type authRateLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]*authAttempt
+	now      func() time.Time
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{
+		attempts: make(map[string]*authAttempt),
+		now:      time.Now,
+	}
+}
+
+func (l *authRateLimiter) Check(ip string) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	a, ok := l.attempts[ip]
+	if !ok {
+		return false, 0
+	}
+	now := l.now()
+	if !a.lockedUntil.IsZero() && now.Before(a.lockedUntil) {
+		secs := int(a.lockedUntil.Sub(now).Seconds()) + 1
+		if secs < 1 {
+			secs = 1
+		}
+		return true, secs
+	}
+	if !a.lockedUntil.IsZero() && !now.Before(a.lockedUntil) {
+		delete(l.attempts, ip)
+	}
+	return false, 0
+}
+
+func (l *authRateLimiter) RecordFailure(ip string) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if len(l.attempts) > 256 {
+		for k, v := range l.attempts {
+			if (!v.lockedUntil.IsZero() && now.After(v.lockedUntil)) || now.Sub(v.firstFail) > authFailWindow {
+				delete(l.attempts, k)
+			}
+		}
+	}
+	a, ok := l.attempts[ip]
+	if !ok || now.Sub(a.firstFail) > authFailWindow {
+		a = &authAttempt{firstFail: now}
+		l.attempts[ip] = a
+	}
+	a.failures++
+	if a.failures >= authMaxFailures {
+		a.lockedUntil = now.Add(authLockDuration)
+		secs := int(authLockDuration.Seconds())
+		return true, secs
+	}
+	return false, 0
+}
+
+func (l *authRateLimiter) Reset(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.attempts, ip)
+}
+
 func securityMiddleware(allowAnyIP bool, token string, next http.Handler) http.Handler {
 	tokenBytes := []byte(token)
+	limiter := newAuthRateLimiter()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !allowAnyIP {
 			ip := extractRemoteIP(r.RemoteAddr)
@@ -176,8 +255,22 @@ func securityMiddleware(allowAnyIP bool, token string, next http.Handler) http.H
 			}
 		}
 
-		// Optional token authentication on /api/* endpoints.
+		// Optional token authentication on /api/* endpoints with brute-force protection.
 		if len(tokenBytes) > 0 && strings.HasPrefix(r.URL.Path, "/api/") {
+			clientIP := ""
+			if ip := extractRemoteIP(r.RemoteAddr); ip != nil {
+				clientIP = ip.String()
+			}
+			if clientIP != "" {
+				if blocked, retryAfter := limiter.Check(clientIP); blocked {
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = fmt.Fprintf(w, `{"error":"too many failed login attempts, please retry later","retry_after":%d}`, retryAfter)
+					return
+				}
+			}
+
 			provided := strings.TrimSpace(r.Header.Get("X-Admin-Token"))
 			if provided == "" {
 				auth := r.Header.Get("Authorization")
@@ -186,10 +279,22 @@ func securityMiddleware(allowAnyIP bool, token string, next http.Handler) http.H
 				}
 			}
 			if subtle.ConstantTimeCompare([]byte(provided), tokenBytes) != 1 {
+				if provided != "" && clientIP != "" {
+					if locked, retryAfter := limiter.RecordFailure(clientIP); locked {
+						w.Header().Set("Content-Type", "application/json; charset=utf-8")
+						w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = fmt.Fprintf(w, `{"error":"too many failed login attempts, please retry later","retry_after":%d}`, retryAfter)
+						return
+					}
+				}
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = w.Write([]byte(`{"error":"unauthorized: invalid or missing admin token"}`))
 				return
+			}
+			if clientIP != "" {
+				limiter.Reset(clientIP)
 			}
 		}
 
@@ -253,7 +358,7 @@ func main() {
 	var (
 		listenFlag = flag.String("listen", envOrDefault("FS_ADMIN_LISTEN", ""), "explicit ip:port to listen on (empty = auto-detect LAN IPv4 on -iface)")
 		iface      = flag.String("iface", envOrDefault("FS_ADMIN_IFACE", "eth0"), "network interface used to auto-detect private IPv4")
-		port       = flag.Int("port", envOrDefaultInt("FS_ADMIN_PORT", 8088), "port when -listen is empty")
+		port       = flag.Int("port", envOrDefaultInt("FS_ADMIN_PORT", 61842), "port when -listen is empty")
 		fsConf     = flag.String("fs-conf", envOrDefault("FS_ADMIN_CONF", "/usr/local/freeswitch/etc/freeswitch"), "FreeSWITCH config directory")
 		fsCLI      = flag.String("fs-cli", envOrDefault("FS_ADMIN_CLI", "/usr/local/freeswitch/bin/fs_cli"), "path to fs_cli binary")
 		fsLog      = flag.String("fs-log", envOrDefault("FS_ADMIN_LOG", "/usr/local/freeswitch/var/log/freeswitch/freeswitch.log"), "path to FreeSWITCH log file")

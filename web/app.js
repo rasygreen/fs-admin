@@ -30,21 +30,44 @@
     setTimeout(() => el.remove(), 4200);
   }
 
+  function openLoginModal(errMsg = "") {
+    stopAutoRefresh();
+    $("tokenModal").classList.remove("hidden");
+    const errEl = $("tokenError");
+    if (errMsg) {
+      errEl.textContent = errMsg;
+      errEl.classList.remove("hidden");
+    } else {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+    setTimeout(() => $("tokenInput").focus(), 0);
+  }
+
   async function api(path, opts = {}) {
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
     if (state.token) {
       headers["X-Admin-Token"] = state.token;
     }
     const resp = await fetch(path, { ...opts, headers });
-    if (resp.status === 401) {
-      $("tokenModal").classList.remove("hidden");
-      throw new Error("需要有效的管理令牌");
-    }
     let data = null;
     try {
       data = await resp.json();
     } catch {
       data = {};
+    }
+    if (resp.status === 401) {
+      openLoginModal(data?.error || "请输入管理密码");
+      throw new Error(data?.error || "需要有效的管理密码");
+    }
+    if (resp.status === 429) {
+      const msg = data?.retry_after
+        ? `输错次数过多，请在 ${data.retry_after} 秒后重试`
+        : (data?.error || "请求过于频繁，请稍后重试");
+      if (!$("tokenModal").classList.contains("hidden")) {
+        openLoginModal(msg);
+      }
+      throw new Error(msg);
     }
     if (!resp.ok) {
       throw new Error(data?.error || `HTTP ${resp.status}`);
@@ -85,6 +108,7 @@
       state.overview = data;
 
       $("headerMeta").textContent = `监听: ${data.listen_addr} · 仅限内网 IPv4`;
+      $("btnLogout").classList.toggle("hidden", !data.auth_enabled);
       $("lastUpdated").textContent = `更新于 ${new Date(data.server_time).toLocaleTimeString()}`;
 
       const st = data.status || {};
@@ -607,13 +631,33 @@
   $("btnLoadLogs").addEventListener("click", loadLogs);
   $("logQuery").addEventListener("keydown", (e) => { if (e.key === "Enter") loadLogs(); });
 
-  // Token modal
-  $("tokenForm").addEventListener("submit", (e) => {
+  // Logout & Token modal
+  $("btnLogout").addEventListener("click", () => {
+    state.token = "";
+    localStorage.removeItem("fs_admin_token");
+    $("btnLogout").classList.add("hidden");
+    $("tokenInput").value = "";
+    openLoginModal("已退出登录");
+  });
+
+  $("tokenForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    state.token = $("tokenInput").value.trim();
-    localStorage.setItem("fs_admin_token", state.token);
-    $("tokenModal").classList.add("hidden");
-    loadOverview();
+    const candidate = $("tokenInput").value.trim();
+    if (!candidate) return;
+    state.token = candidate;
+    try {
+      await api("/api/overview");
+      localStorage.setItem("fs_admin_token", candidate);
+      $("tokenModal").classList.add("hidden");
+      $("tokenError").textContent = "";
+      $("tokenError").classList.add("hidden");
+      if ($("autoRefreshToggle").checked) startAutoRefresh();
+      toast("登录成功", "ok");
+    } catch (err) {
+      state.token = "";
+      localStorage.removeItem("fs_admin_token");
+      openLoginModal(err.message || "密码错误或已被限流");
+    }
   });
 
   function startAutoRefresh() {

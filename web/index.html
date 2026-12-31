@@ -23,6 +23,7 @@
       <button class="btn btn-secondary" id="btnReloadXML">reloadxml</button>
       <button class="btn btn-secondary" id="btnReloadACL">reloadacl</button>
       <button class="btn btn-primary" id="btnRefreshNow">刷新</button>
+      <button class="btn btn-secondary hidden" id="btnLogout">退出登录</button>
     </div>
   </header>
 
@@ -409,13 +410,14 @@
   <div id="tokenModal" class="modal hidden">
     <div class="modal-card modal-sm">
       <div class="modal-header">
-        <h3>需要管理令牌</h3>
+        <h3>管理台登录</h3>
       </div>
       <form id="tokenForm" class="form-grid">
         <label class="full">
-          <span>Admin Token</span>
-          <input type="password" id="tokenInput" class="input" required placeholder="输入启动参数 -token 的值">
+          <span>管理密码</span>
+          <input type="password" id="tokenInput" class="input" required autocomplete="current-password" placeholder="输入 /etc/default/fs-admin 中的 FS_ADMIN_TOKEN">
         </label>
+        <div id="tokenError" class="full muted hidden" style="color:var(--danger)"></div>
         <div class="full modal-footer">
           <button type="submit" class="btn btn-primary">登录</button>
         </div>

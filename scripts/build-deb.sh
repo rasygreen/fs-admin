@@ -4,7 +4,7 @@ umask 022
 
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-0.1.0-1}"
+VERSION="${1:-0.1.1-1}"
 ARCH="${2:-arm64}"
 PKG="fs-admin"
 OUT_DEB="dist/${PKG}_${VERSION}_${ARCH}.deb"
@@ -18,7 +18,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags="-s -w" -o
 chmod 0755 "${STAGE}/usr/local/bin/${PKG}"
 
 install -D -m 0644 deploy/fs-admin.service "${STAGE}/lib/systemd/system/fs-admin.service"
-install -D -m 0644 deploy/fs-admin.default "${STAGE}/etc/default/fs-admin"
+install -D -m 0600 deploy/fs-admin.default "${STAGE}/etc/default/fs-admin"
 
 mkdir -p "${STAGE}/DEBIAN"
 chmod 0755 "${STAGE}" "${STAGE}/DEBIAN"
@@ -47,10 +47,29 @@ chmod 0644 "${STAGE}/DEBIAN/control" "${STAGE}/DEBIAN/conffiles"
 cat > "${STAGE}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
-if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload || true
-    systemctl enable fs-admin.service || true
-    systemctl restart fs-admin.service || true
+if [ "$1" = "configure" ]; then
+    CONF=/etc/default/fs-admin
+    if [ -f "$CONF" ]; then
+        chown root:root "$CONF" || true
+        chmod 0600 "$CONF" || true
+        if ! grep -qE '^FS_ADMIN_TOKEN=.+' "$CONF"; then
+            RAND_TOKEN="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24 || true)"
+            if [ -n "$RAND_TOKEN" ]; then
+                if grep -qE '^#?[[:space:]]*FS_ADMIN_TOKEN=' "$CONF"; then
+                    sed -i "s|^#*[[:space:]]*FS_ADMIN_TOKEN=.*|FS_ADMIN_TOKEN=${RAND_TOKEN}|" "$CONF"
+                else
+                    printf '\nFS_ADMIN_TOKEN=%s\n' "$RAND_TOKEN" >> "$CONF"
+                fi
+                echo "fs-admin: generated initial admin password in $CONF"
+                echo "fs-admin: inspect with: sudo grep ^FS_ADMIN_TOKEN= $CONF"
+            fi
+        fi
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        systemctl enable fs-admin.service || true
+        systemctl restart fs-admin.service || true
+    fi
 fi
 exit 0
 EOF

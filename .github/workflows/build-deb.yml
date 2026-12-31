@@ -41,7 +41,7 @@ jobs:
             TAG="${GITHUB_REF_NAME#v}"
             echo "version=${TAG}-1" >> "$GITHUB_OUTPUT"
           else
-            echo "version=0.1.0-1" >> "$GITHUB_OUTPUT"
+            echo "version=0.1.1-1" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build arm64 deb
