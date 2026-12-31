@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsRFC1918OrLoopbackIPv4(t *testing.T) {
@@ -184,8 +185,8 @@ func TestConfigStoreUsersGatewaysAndBackups(t *testing.T) {
 		t.Fatalf("UpsertUser update failed: u=%+v existed=%v err=%v", u2, existed2, err)
 	}
 	_, keptPw, err := parseUserFile(filepath.Join(tmp, "directory/default/1001.xml"))
-	if err != nil || keptPw != "s3cr3t-pass" {
-		t.Fatalf("expected retained password, got %q err=%v", keptPw, err)
+	if err != nil || keptPw != ComputeA1Hash("1001", "sip.example.com", "s3cr3t-pass") {
+		t.Fatalf("expected retained a1-hash password, got %q err=%v", keptPw, err)
 	}
 
 	// Gateway CRUD
@@ -530,5 +531,127 @@ func TestInterconnectHTTPAPI(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE federation got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestArgon2idTOTPAndSIPAuthBridge(t *testing.T) {
+	// 1. Argon2id hash/verify
+	hash, err := HashPasswordArgon2id("CorrectHorse99!")
+	if err != nil {
+		t.Fatalf("HashPasswordArgon2id: %v", err)
+	}
+	if !VerifyPasswordArgon2id("CorrectHorse99!", hash) {
+		t.Fatal("expected valid argon2id password to verify")
+	}
+	if VerifyPasswordArgon2id("WrongPassword!", hash) {
+		t.Fatal("expected wrong argon2id password to fail")
+	}
+
+	// 2. TOTP verify & replay rejection
+	sec, err := GenerateTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	step := now.Unix() / totpPeriodSec
+	code, err := computeTOTPCode(sec, step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, matchedStep := VerifyTOTP(sec, code, now, 0)
+	if !ok || matchedStep != step {
+		t.Fatalf("expected TOTP valid at step %d, got ok=%v step=%d", step, ok, matchedStep)
+	}
+	if okReplay, _ := VerifyTOTP(sec, code, now, matchedStep); okReplay {
+		t.Fatal("expected replayed TOTP step to be rejected")
+	}
+
+	// 3. Full Unix bridge HTTP flow
+	tmp := t.TempDir()
+	fakeCLI := filepath.Join(tmp, "fs_cli")
+	if err := os.WriteFile(fakeCLI, []byte("#!/bin/sh\necho '+OK'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := NewConfigStore(tmp)
+	_ = store.WriteConfig("vars.xml", []byte(`<include><X-PRE-PROCESS cmd="set" data="domain=sip.example.com"/></include>`))
+	if _, _, err := store.UpsertUser(UserRequest{ID: "1001", Password: "initial-sip-password"}, "sip.example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	authStore := NewAuthStore(filepath.Join(tmp, "portal-users.json"))
+	authStore.now = func() time.Time { return now }
+	if err := authStore.SetPassword("1001", "MyStrongLogin1!"); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{
+		fs:         NewFSClient(fakeCLI),
+		store:      store,
+		auth:       authStore,
+		sipLimiter: newAuthRateLimiter(),
+		logPath:    filepath.Join(tmp, "fs.log"),
+	}
+	h := app.newAuthBridgeHandler()
+
+	callBridge := func(payload map[string]any, ip string) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/internal/sip-auth", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Client-IP", ip)
+		req.Header.Set("X-SIP-Domain", "sip.example.com")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Login succeeds and writes a1-hash
+	rec := callBridge(map[string]any{"action": "login", "user": "1001", "password": "MyStrongLogin1!"}, "2001:db8::1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login got %d: %s", rec.Code, rec.Body.String())
+	}
+	var loginResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &loginResp)
+	secret, _ := loginResp["sip_secret"].(string)
+	if len(secret) != 32 {
+		t.Fatalf("expected 32-char sip_secret, got %q", secret)
+	}
+	u, stored, isA1, err := parseUserFileWithAuth(filepath.Join(tmp, "directory/default/1001.xml"))
+	if err != nil || !isA1 || u.AuthType != "a1-hash" || stored != ComputeA1Hash("1001", "sip.example.com", secret) {
+		t.Fatalf("unexpected stored user auth: err=%v isA1=%v type=%s", err, isA1, u.AuthType)
+	}
+
+	// Setup & confirm TOTP
+	rec = callBridge(map[string]any{"action": "totp_setup", "user": "1001", "password": "MyStrongLogin1!"}, "2001:db8::1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("totp_setup got %d: %s", rec.Code, rec.Body.String())
+	}
+	var setupResp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &setupResp)
+	tCode, _ := computeTOTPCode(setupResp["secret"].(string), step)
+
+	rec = callBridge(map[string]any{"action": "totp_confirm", "user": "1001", "password": "MyStrongLogin1!", "totp": tCode}, "2001:db8::1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("totp_confirm got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Login without TOTP -> 401 totp_required
+	rec = callBridge(map[string]any{"action": "login", "user": "1001", "password": "MyStrongLogin1!"}, "2001:db8::1")
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"totp_required":true`) {
+		t.Fatalf("expected totp_required 401, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Login with next TOTP step succeeds
+	nextCode, _ := computeTOTPCode(setupResp["secret"].(string), step+1)
+	rec = callBridge(map[string]any{"action": "login", "user": "1001", "password": "MyStrongLogin1!", "totp": nextCode}, "2001:db8::1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login with TOTP got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Change password succeeds after advancing clock by 30s
+	authStore.now = func() time.Time { return now.Add(30 * time.Second) }
+	nextCode2, _ := computeTOTPCode(setupResp["secret"].(string), step+2)
+	rec = callBridge(map[string]any{"action": "change_password", "user": "1001", "old_password": "MyStrongLogin1!", "new_password": "NewStrongLogin2!", "totp": nextCode2}, "2001:db8::1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("change_password got %d: %s", rec.Code, rec.Body.String())
 	}
 }

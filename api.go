@@ -15,6 +15,8 @@ import (
 type App struct {
 	fs          *FSClient
 	store       *ConfigStore
+	auth        *AuthStore
+	sipLimiter  *authRateLimiter
 	logPath     string
 	listenAddr  string
 	authEnabled bool
@@ -51,6 +53,9 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/users", a.handleListUsers)
 	mux.HandleFunc("POST /api/users", a.handleUpsertUser)
 	mux.HandleFunc("DELETE /api/users/{id}", a.handleDeleteUser)
+	mux.HandleFunc("POST /api/users/{id}/portal-auth", a.handleSetUserPortalAuth)
+	mux.HandleFunc("POST /api/users/{id}/reset-totp", a.handleResetUserTOTP)
+	mux.HandleFunc("POST /api/users/{id}/rotate-sip", a.handleRotateUserSIP)
 
 	mux.HandleFunc("GET /api/gateways", a.handleListGateways)
 	mux.HandleFunc("POST /api/gateways", a.handleUpsertGateway)
@@ -256,6 +261,17 @@ func (a *App) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if a.auth != nil {
+		statusMap := a.auth.StatusMap()
+		for i := range users {
+			if st, ok := statusMap[users[i].ID]; ok {
+				users[i].AuthEnabled = st.AuthEnabled
+				users[i].TOTPEnabled = st.TOTPEnabled
+				users[i].AuthDisabled = st.Disabled
+				users[i].SIPRotatedAt = st.SIPRotatedAt
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
@@ -294,7 +310,8 @@ func (a *App) handleUpsertUser(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	user, existed, err := a.store.UpsertUser(req)
+	domain := a.defaultDomainWithFallback(nil)
+	user, existed, err := a.store.UpsertUser(req, domain)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -313,6 +330,85 @@ func (a *App) handleUpsertUser(w http.ResponseWriter, r *http.Request) {
 		"user":    user,
 		"updated": existed,
 		"notes":   notes,
+	})
+}
+
+func (a *App) handleSetUserPortalAuth(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !a.userExistsInDirectory(id) {
+		writeJSONError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+		Disabled *bool  `json:"disabled"`
+	}
+	if err := readJSONBodyLenient(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if req.Password != "" {
+		if err := a.auth.SetPassword(id, req.Password); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if req.Disabled != nil {
+		if err := a.auth.SetDisabled(id, *req.Disabled); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	st := a.auth.StatusMap()[id]
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "portal_auth": st})
+}
+
+func (a *App) handleResetUserTOTP(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !a.userExistsInDirectory(id) {
+		writeJSONError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err := a.auth.ResetTOTP(id); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "totp_enabled": false})
+}
+
+func (a *App) handleRotateUserSIP(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !a.userExistsInDirectory(id) {
+		writeJSONError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	domain := a.defaultDomainWithFallback(nil)
+	if cfg, err := a.store.LoadInterconnectConfig(); err == nil {
+		if d := a.effectiveInterconnectDomain(cfg); d != "" {
+			domain = d
+		}
+	}
+	secret, err := a.store.RotateUserSIPSecret(id, domain)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if a.auth != nil {
+		a.auth.MarkSIPRotated(id)
+	}
+	notes := []string{}
+	if out, err := a.fs.ReloadXML(r.Context()); err != nil {
+		notes = append(notes, "reloadxml warning: "+err.Error())
+	} else {
+		notes = append(notes, "reloadxml: "+strings.TrimSpace(out))
+	}
+	notes = append(notes, a.flushUserAcrossProfiles(r, id)...)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"id":         id,
+		"sip_domain": domain,
+		"sip_secret": secret,
+		"notes":      notes,
 	})
 }
 

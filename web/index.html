@@ -161,10 +161,9 @@
                 <th>分机 ID</th>
                 <th>在线状态</th>
                 <th>显示名称</th>
-                <th>Caller ID</th>
                 <th>Context</th>
-                <th>密码</th>
-                <th>文件</th>
+                <th>SIP 存储</th>
+                <th>现代认证 / 2FA</th>
                 <th class="right">操作</th>
               </tr>
             </thead>
@@ -498,6 +497,40 @@
         <div class="full modal-footer">
           <button type="button" class="btn btn-secondary" data-close="fedModal">取消</button>
           <button type="submit" class="btn btn-primary">保存并 reloadxml</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Portal Auth Modal -->
+  <div id="portalAuthModal" class="modal hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="paModalTitle">现代认证 / 2FA</h3>
+        <button class="btn-icon" data-close="portalAuthModal">×</button>
+      </div>
+      <form id="portalAuthForm" class="form-grid">
+        <input type="hidden" id="paUserId">
+        <label class="full">
+          <span>设置/重置登录密码（Argon2id，至少 8 位）</span>
+          <input type="text" id="paPassword" class="input mono" placeholder="留空表示不修改密码">
+        </label>
+        <div class="full checkbox-row">
+          <label><input type="checkbox" id="paDisabled"> 停用该分机现代认证登录</label>
+        </div>
+        <div id="paRotateResult" class="full hidden" style="background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;padding:10px;">
+          <div class="muted">已轮换 256-bit 随机 SIP 密钥（仅显示一次，磁盘仅存 a1-hash）：</div>
+          <div id="paRotateSecret" class="mono" style="margin-top:4px;word-break:break-all;font-weight:600;"></div>
+        </div>
+        <div class="full modal-footer" style="justify-content:space-between">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-secondary" id="btnResetTOTP">重置 2FA</button>
+            <button type="button" class="btn btn-sm btn-danger" id="btnRotateSIP">轮换 SIP 密钥</button>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-secondary" data-close="portalAuthModal">关闭</button>
+            <button type="submit" class="btn btn-primary">保存</button>
+          </div>
         </div>
       </form>
     </div>

@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -168,12 +171,36 @@ type UserSummary struct {
 	ID             string `json:"id"`
 	File           string `json:"file"`
 	HasPassword    bool   `json:"has_password"`
+	AuthType       string `json:"auth_type"`
 	VMEnabled      bool   `json:"vm_enabled"`
 	UserContext    string `json:"user_context"`
 	TollAllow      string `json:"toll_allow"`
 	AccountCode    string `json:"accountcode"`
 	CallerIDName   string `json:"caller_id_name"`
 	CallerIDNumber string `json:"caller_id_number"`
+	// Portal modern auth fields (populated by API handler)
+	AuthEnabled  bool   `json:"auth_enabled"`
+	TOTPEnabled  bool   `json:"totp_enabled"`
+	AuthDisabled bool   `json:"auth_disabled"`
+	SIPRotatedAt string `json:"sip_rotated_at,omitempty"`
+}
+
+func ComputeA1Hash(user, domain, secret string) string {
+	sum := md5.Sum([]byte(user + ":" + domain + ":" + secret))
+	return hex.EncodeToString(sum[:])
+}
+
+func GenerateSIPSecret() (string, error) {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	out := make([]byte, 32)
+	for i, b := range raw {
+		out[i] = alphabet[int(b)%len(alphabet)]
+	}
+	return string(out), nil
 }
 
 type UserRequest struct {
@@ -213,25 +240,37 @@ func (s *ConfigStore) userDir() string {
 	return filepath.Join(s.root, "directory", "default")
 }
 
-func parseUserFile(absPath string) (UserSummary, string, error) {
+func parseUserFileWithAuth(absPath string) (UserSummary, string, bool, error) {
 	data, err := os.ReadFile(absPath)
 	if err != nil {
-		return UserSummary{}, "", err
+		return UserSummary{}, "", false, err
 	}
 	var inc xmlIncludeUser
 	if err := xml.Unmarshal(data, &inc); err != nil {
-		return UserSummary{}, "", err
+		return UserSummary{}, "", false, err
 	}
 	u := UserSummary{
-		ID:   inc.User.ID,
-		File: filepath.Base(absPath),
+		ID:       inc.User.ID,
+		File:     filepath.Base(absPath),
+		AuthType: "none",
 	}
-	password := ""
+	secret := ""
+	isA1Hash := false
 	for _, p := range inc.User.Params {
 		switch p.Name {
+		case "a1-hash":
+			if p.Value != "" {
+				secret = p.Value
+				isA1Hash = true
+				u.HasPassword = true
+				u.AuthType = "a1-hash"
+			}
 		case "password":
-			password = p.Value
-			u.HasPassword = p.Value != ""
+			if !isA1Hash && p.Value != "" {
+				secret = p.Value
+				u.HasPassword = true
+				u.AuthType = "plaintext"
+			}
 		case "vm-enabled":
 			u.VMEnabled = strings.EqualFold(p.Value, "true")
 		}
@@ -250,7 +289,12 @@ func parseUserFile(absPath string) (UserSummary, string, error) {
 			u.CallerIDNumber = v.Value
 		}
 	}
-	return u, password, nil
+	return u, secret, isA1Hash, nil
+}
+
+func parseUserFile(absPath string) (UserSummary, string, error) {
+	u, secret, _, err := parseUserFileWithAuth(absPath)
+	return u, secret, err
 }
 
 func (s *ConfigStore) ListUsers() ([]UserSummary, error) {
@@ -277,7 +321,7 @@ func (s *ConfigStore) ListUsers() ([]UserSummary, error) {
 	return users, nil
 }
 
-func renderUserXML(req UserRequest, password string) ([]byte, error) {
+func renderUserXML(req UserRequest, authParamName, authParamValue string) ([]byte, error) {
 	vm := "false"
 	if req.VMEnabled {
 		vm = "true"
@@ -298,11 +342,14 @@ func renderUserXML(req UserRequest, password string) ([]byte, error) {
 	if cidNum == "" {
 		cidNum = req.ID
 	}
+	if authParamName == "" {
+		authParamName = "password"
+	}
 	inc := xmlIncludeUser{
 		User: xmlUser{
 			ID: req.ID,
 			Params: []xmlParam{
-				{Name: "password", Value: password},
+				{Name: authParamName, Value: authParamValue},
 				{Name: "vm-enabled", Value: vm},
 			},
 			Variables: []xmlVar{
@@ -325,7 +372,7 @@ func renderUserXML(req UserRequest, password string) ([]byte, error) {
 	return out, nil
 }
 
-func (s *ConfigStore) UpsertUser(req UserRequest) (UserSummary, bool, error) {
+func (s *ConfigStore) UpsertUser(req UserRequest, domains ...string) (UserSummary, bool, error) {
 	req.ID = strings.TrimSpace(req.ID)
 	if !reSafeID.MatchString(req.ID) {
 		return UserSummary{}, false, errors.New("invalid user id (allowed: letters, digits, ., _, -)")
@@ -336,29 +383,101 @@ func (s *ConfigStore) UpsertUser(req UserRequest) (UserSummary, bool, error) {
 		return UserSummary{}, false, err
 	}
 
+	domain := ""
+	if len(domains) > 0 {
+		domain = strings.TrimSpace(domains[0])
+	}
+	if domain == "" {
+		domain = s.DetectDefaultDomain()
+	}
+	if domain == "" {
+		domain = s.DetectDomainFromProfiles()
+	}
+
 	existed := false
-	existingPassword := ""
+	existingSecret := ""
+	existingIsA1 := false
 	if _, statErr := os.Stat(abs); statErr == nil {
 		existed = true
-		_, existingPassword, _ = parseUserFile(abs)
+		_, existingSecret, existingIsA1, _ = parseUserFileWithAuth(abs)
 	}
-	password := req.Password
-	if password == "" {
-		if existed && existingPassword != "" {
-			password = existingPassword
+
+	authParamName := "password"
+	authParamValue := ""
+	if req.Password != "" {
+		if domain != "" {
+			authParamName = "a1-hash"
+			authParamValue = ComputeA1Hash(req.ID, domain, req.Password)
 		} else {
-			return UserSummary{}, false, errors.New("password is required when creating a new user")
+			authParamName = "password"
+			authParamValue = req.Password
 		}
+	} else if existed && existingSecret != "" {
+		if existingIsA1 {
+			authParamName = "a1-hash"
+			authParamValue = existingSecret
+		} else if domain != "" {
+			// Seamless upgrade from legacy plaintext to a1-hash on edit
+			authParamName = "a1-hash"
+			authParamValue = ComputeA1Hash(req.ID, domain, existingSecret)
+		} else {
+			authParamName = "password"
+			authParamValue = existingSecret
+		}
+	} else {
+		return UserSummary{}, false, errors.New("password is required when creating a new user")
 	}
-	data, err := renderUserXML(req, password)
+
+	data, err := renderUserXML(req, authParamName, authParamValue)
 	if err != nil {
 		return UserSummary{}, false, err
 	}
 	if err := s.atomicWriteFile(cleanRel, abs, data, 0o640); err != nil {
 		return UserSummary{}, false, err
 	}
-	summary, _, err := parseUserFile(abs)
+	summary, _, _, err := parseUserFileWithAuth(abs)
 	return summary, existed, err
+}
+
+func (s *ConfigStore) RotateUserSIPSecret(id, domain string) (string, error) {
+	id = strings.TrimSpace(id)
+	domain = strings.TrimSpace(domain)
+	if !reSafeID.MatchString(id) {
+		return "", errors.New("invalid user id")
+	}
+	if domain == "" {
+		return "", errors.New("SIP domain is required for a1-hash")
+	}
+	rel := "directory/default/" + id + ".xml"
+	cleanRel, abs, err := s.safePath(rel)
+	if err != nil {
+		return "", err
+	}
+	existing, _, _, err := parseUserFileWithAuth(abs)
+	if err != nil {
+		return "", err
+	}
+	secret, err := GenerateSIPSecret()
+	if err != nil {
+		return "", err
+	}
+	req := UserRequest{
+		ID:             id,
+		VMEnabled:      existing.VMEnabled,
+		UserContext:    existing.UserContext,
+		TollAllow:      existing.TollAllow,
+		AccountCode:    existing.AccountCode,
+		CallerIDName:   existing.CallerIDName,
+		CallerIDNumber: existing.CallerIDNumber,
+	}
+	data, err := renderUserXML(req, "a1-hash", ComputeA1Hash(id, domain, secret))
+	if err != nil {
+		return "", err
+	}
+	if err := s.atomicWriteFile(cleanRel, abs, data, 0o640); err != nil {
+		return "", err
+	}
+	return secret, nil
 }
 
 func (s *ConfigStore) DeleteUser(id string) error {

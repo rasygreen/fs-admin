@@ -15,3 +15,7 @@ FS_ADMIN_LOG=/usr/local/freeswitch/var/log/freeswitch/freeswitch.log
 
 # Access password required for /api/* requests (auto-generated on first deb install if empty)
 # FS_ADMIN_TOKEN=change-me
+
+# Modern SIP-TLS auth bridge (Argon2id + TOTP 2FA + auto SIP key rotation)
+FS_ADMIN_AUTH_STORE=/var/lib/fs-admin/portal-users.json
+FS_ADMIN_AUTH_SOCK=/run/fs-admin/auth.sock

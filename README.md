@@ -5,7 +5,7 @@
 ## 功能
 
 - **总览与状态**：FreeSWITCH 运行时长/版本、系统服务健康（`freeswitch` / `cf-ddns` / `natmap-sip4`）、TLS 证书剩余天数、SIP Profiles（含 `rescan`）、在线注册终端（含 `p2pmux` 端口、Ping 延迟、一键踢下线）、活跃通话（一键挂断）。
-- **分机用户管理**：增删改 `directory/default/*.xml`（列表不回传明文密码、编辑留空保留原密码、随机强密码生成、保存自动备份 + `reloadxml` + 可选踢掉旧注册）。
+- **现代 SIP-TLS 认证桥接（`v0.2.0`）**：分机改存 **`a1-hash`**（不落明文密码）；内置 **Argon2id** 登录密码 + 可选 **TOTP 2FA** 存储（`/var/lib/fs-admin/portal-users.json`，`0600`），通过 Unix Socket `/run/fs-admin/auth.sock` 与 FreeSWITCH `0004` 补丁联动，直接复用现有 SIP-TLS / SRV 双栈信道完成登录自动换发 256-bit 随机 SIP 密钥、自助改密、轮换密钥踢旧设备与 2FA 绑定。
 - **跨服互通（Gateway + 联邦）**：表单化管理 `sip_profiles/internal/*.xml` 与 `internal-ipv6/*.xml` TLS 网关（支持自动联动出入站拨号路由与跨服 `P2PMux`），以及 **Federation（联邦）** 对端域名出站/入站白名单；保存后自动维护托管 XML（`dialplan/fs_admin_outbound/00_fs_admin_cross_server.xml`、`dialplan/from_peer_trunk.xml`、`dialplan/public/00_fs_admin_federation.xml`）并热执行 `reloadxml` / `rescan`。
 - **XML 配置编辑**：安全白名单内编辑 `vars.xml`、`autoload_configs/acl.conf.xml`、`dialplan/`、`sip_profiles/`；保存前自动校验 XML 语法，自动备份并支持一键回滚。
 - **日志与控制台**：读取 `freeswitch.log` 尾部并高亮/过滤、开关 `siptrace`、安全执行 `fs_cli` 诊断命令（拦截 `shutdown`/`crash`）。
@@ -15,7 +15,7 @@
 从 [GitHub Releases](../../releases) 下载最新 `fs-admin_<version>_arm64.deb` 后执行：
 
 ```bash
-sudo apt install ./fs-admin_0.1.3-1_arm64.deb
+sudo apt install ./fs-admin_0.2.0-1_arm64.deb
 ```
 
 安装后默认自动注册并启动 `fs-admin.service`，内网浏览器访问 `http://<服务器内网IPv4>:8132`（例如 `http://192.168.1.10:8132`）。
@@ -49,6 +49,6 @@ sudo systemctl restart fs-admin
 # 仅编译二进制 (arm64 + amd64)
 bash build.sh
 
-# 打包 Debian .deb（默认 0.1.3-1 arm64）
-bash scripts/build-deb.sh 0.1.3-1 arm64
+# 打包 Debian .deb（默认 0.2.0-1 arm64）
+bash scripts/build-deb.sh 0.2.0-1 arm64
 ```

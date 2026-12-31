@@ -235,18 +235,26 @@
       return `${u.id} ${u.caller_id_name} ${u.user_context}`.toLowerCase().includes(q);
     });
     $("usersBody").innerHTML = rows.length === 0
-      ? `<tr><td colspan="8" class="empty">未找到分机记录</td></tr>`
+      ? `<tr><td colspan="7" class="empty">未找到分机记录</td></tr>`
       : rows.map((u) => {
         const online = onlineSet.has(u.id);
+        const sipBadge = u.auth_type === "a1-hash"
+          ? '<span class="badge badge-ok">a1-hash</span>'
+          : (u.auth_type === "plaintext" ? '<span class="badge badge-warn">明文(待升级)</span>' : '<span class="badge badge-neutral">未设</span>');
+        const authBadge = u.auth_disabled
+          ? '<span class="badge badge-err">已停用</span>'
+          : (u.auth_enabled
+            ? `<span class="badge badge-ok">已启用${u.totp_enabled ? " · 2FA" : ""}</span>`
+            : '<span class="badge badge-neutral">未设置</span>');
         return `<tr>
           <td class="mono"><strong>${escapeHtml(u.id)}</strong></td>
           <td><span class="badge ${online ? "badge-ok" : "badge-neutral"}">${online ? "在线" : "离线"}</span></td>
           <td>${escapeHtml(u.caller_id_name || "-")}</td>
-          <td class="mono">${escapeHtml(u.caller_id_number || "-")}</td>
           <td class="mono">${escapeHtml(u.user_context || "default")}</td>
-          <td>${u.has_password ? '<span class="badge badge-ok">已设置</span>' : '<span class="badge badge-warn">空</span>'}</td>
-          <td class="mono muted">${escapeHtml(u.file)}</td>
+          <td>${sipBadge}</td>
+          <td>${authBadge}</td>
           <td class="right">
+            <button class="btn btn-sm btn-secondary" data-pa-user="${escapeHtml(u.id)}">登录/2FA</button>
             <button class="btn btn-sm btn-secondary" data-edit-user="${escapeHtml(u.id)}">编辑</button>
             <button class="btn btn-sm btn-danger" data-del-user="${escapeHtml(u.id)}">删除</button>
           </td>
@@ -539,6 +547,20 @@
   $("btnGenPass").addEventListener("click", () => { $("uPass").value = generateStrongPassword(20); });
 
   $("usersBody").addEventListener("click", async (e) => {
+    const paBtn = e.target.closest("[data-pa-user]");
+    if (paBtn) {
+      const u = state.users.find((x) => x.id === paBtn.dataset.paUser);
+      if (u) {
+        $("paModalTitle").textContent = `现代认证 / 2FA: ${u.id}`;
+        $("paUserId").value = u.id;
+        $("paPassword").value = "";
+        $("paDisabled").checked = !!u.auth_disabled;
+        $("paRotateResult").classList.add("hidden");
+        $("paRotateSecret").textContent = "";
+        $("portalAuthModal").classList.remove("hidden");
+      }
+      return;
+    }
     const editBtn = e.target.closest("[data-edit-user]");
     if (editBtn) {
       const u = state.users.find((x) => x.id === editBtn.dataset.editUser);
@@ -575,6 +597,47 @@
       const res = await api("/api/users", { method: "POST", body: JSON.stringify(payload) });
       $("userModal").classList.add("hidden");
       toast(`分机 ${res.user.id} 已保存并热重载`, "ok");
+      loadUsers();
+      loadOverview();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  // Portal Auth Modal
+  $("portalAuthForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const id = $("paUserId").value;
+    try {
+      await api(`/api/users/${encodeURIComponent(id)}/portal-auth`, {
+        method: "POST",
+        body: JSON.stringify({
+          password: $("paPassword").value,
+          disabled: $("paDisabled").checked,
+        }),
+      });
+      toast(`已更新 ${id} 的现代认证设置`, "ok");
+      $("portalAuthModal").classList.add("hidden");
+      loadUsers();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  $("btnResetTOTP").addEventListener("click", async () => {
+    const id = $("paUserId").value;
+    if (!confirm(`确定强制重置分机 ${id} 的 TOTP 两步验证？`)) return;
+    try {
+      await api(`/api/users/${encodeURIComponent(id)}/reset-totp`, { method: "POST" });
+      toast(`已重置 ${id} 的 2FA`, "ok");
+      loadUsers();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  $("btnRotateSIP").addEventListener("click", async () => {
+    const id = $("paUserId").value;
+    if (!confirm(`确定轮换分机 ${id} 的 SIP 密钥（写入 a1-hash 并踢掉旧设备）？`)) return;
+    try {
+      const res = await api(`/api/users/${encodeURIComponent(id)}/rotate-sip`, { method: "POST" });
+      $("paRotateSecret").textContent = res.sip_secret || "";
+      $("paRotateResult").classList.remove("hidden");
+      toast(`已轮换 ${id} 的 SIP 密钥并刷新`, "ok");
       loadUsers();
       loadOverview();
     } catch (err) { toast(err.message, "err"); }

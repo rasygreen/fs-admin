@@ -364,6 +364,8 @@ func main() {
 		fsLog      = flag.String("fs-log", envOrDefault("FS_ADMIN_LOG", "/usr/local/freeswitch/var/log/freeswitch/freeswitch.log"), "path to FreeSWITCH log file")
 		token      = flag.String("token", envOrDefault("FS_ADMIN_TOKEN", ""), "optional admin token required for /api/*")
 		allowAnyIP = flag.Bool("allow-any-ip", false, "disable RFC1918/loopback source IP restriction")
+		authStore  = flag.String("auth-store", envOrDefault("FS_ADMIN_AUTH_STORE", "/var/lib/fs-admin/portal-users.json"), "modern user auth store (Argon2id + TOTP)")
+		authSock   = flag.String("auth-sock", envOrDefault("FS_ADMIN_AUTH_SOCK", "/run/fs-admin/auth.sock"), "Unix socket path for FreeSWITCH SIP-TLS auth bridge")
 	)
 	flag.Parse()
 
@@ -375,10 +377,21 @@ func main() {
 	app := &App{
 		fs:          NewFSClient(*fsCLI),
 		store:       NewConfigStore(*fsConf),
+		auth:        NewAuthStore(*authStore),
+		sipLimiter:  newAuthRateLimiter(),
 		logPath:     *fsLog,
 		listenAddr:  listenAddr,
 		authEnabled: strings.TrimSpace(*token) != "",
 		services:    []string{"freeswitch", "cf-ddns", "natmap-sip4"},
+	}
+
+	var bridgeSrv *http.Server
+	if strings.TrimSpace(*authSock) != "" {
+		var bErr error
+		bridgeSrv, _, bErr = StartAuthBridgeSocket(strings.TrimSpace(*authSock), app.newAuthBridgeHandler())
+		if bErr != nil {
+			log.Printf("warning: failed to start SIP auth bridge socket %s: %v", *authSock, bErr)
+		}
 	}
 
 	handler, err := newAppHandler(app, *allowAnyIP, strings.TrimSpace(*token))
@@ -410,6 +423,7 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
+	shutdownServerQuietly(bridgeSrv)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
