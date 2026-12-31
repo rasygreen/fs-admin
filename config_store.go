@@ -416,6 +416,8 @@ type GatewayRequest struct {
 	Ping              string `json:"ping"`
 	CallerIDInFrom    bool   `json:"caller_id_in_from"`
 	Context           string `json:"context"`
+	AutoRoute         bool   `json:"auto_route"`
+	P2PMux            bool   `json:"p2p_mux"`
 }
 
 type xmlIncludeGateway struct {

@@ -5,10 +5,12 @@
     overview: null,
     users: [],
     gateways: [],
+    interconnect: null,
     currentConfigPath: "",
     autoTimer: null,
     editingUser: false,
     editingGateway: false,
+    editingFed: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -277,16 +279,41 @@
     return Array.from(arr, (n) => chars[n % chars.length]).join("");
   }
 
-  // --- Gateways ---
+  // --- Gateways & Federation Interconnect ---
   async function loadGateways() {
     try {
-      const data = await api("/api/gateways");
+      const data = await api("/api/interconnect");
+      state.interconnect = data;
       state.gateways = data.gateways || [];
+      const cfg = data.config || {};
+      const hooks = data.hooks || {};
+
+      $("icLocalDomain").value = cfg.local_domain || "";
+      $("icLocalExtRegex").value = cfg.local_ext_regex || "^(1\\d{3})$";
+      $("icEffectiveDomain").textContent = `当前生效域名: ${data.effective_domain || "未检测到（请手动填写）"}`;
+
+      const pill = (ok, label) => `<div class="service-pill"><span class="dot ${ok ? "ok" : ""}"></span><span>${escapeHtml(label)}</span></div>`;
+      $("hookStatusBar").innerHTML = [
+        pill(!!hooks.default_outbound_hook, "default.xml 出站Hook"),
+        pill(!!hooks.public_include_hook, "public.xml Include"),
+        pill(!!(hooks.profile_gateway_hooks && hooks.profile_gateway_hooks["internal"]), "internal <gateways>"),
+        pill(!!(hooks.profile_gateway_hooks && hooks.profile_gateway_hooks["internal-ipv6"]), "internal-ipv6 <gateways>"),
+      ].join("");
+
+      const routeMap = new Map();
+      for (const rt of cfg.gateway_routes || []) {
+        routeMap.set(rt.gateway_name, rt);
+      }
+
       $("gatewaysBody").innerHTML = state.gateways.length === 0
         ? `<tr><td colspan="8" class="empty">暂无跨服网关配置</td></tr>`
         : state.gateways.map((g) => {
           const st = g.live_state || "未加载";
           const ok = String(st).toUpperCase().includes("REGED");
+          const rt = routeMap.get(g.name);
+          const routeBadge = rt && rt.enabled
+            ? `<span class="badge badge-ok">已联动${rt.p2p_mux ? " · P2PMux" : ""}</span>`
+            : `<span class="badge badge-neutral">仅网关</span>`;
           return `<tr>
             <td class="mono">${escapeHtml(g.profile)}</td>
             <td class="mono"><strong>${escapeHtml(g.name)}</strong></td>
@@ -294,15 +321,35 @@
             <td class="mono">${escapeHtml(g.username || "-")}</td>
             <td class="mono">${escapeHtml(g.register_transport || "tls")}</td>
             <td><span class="badge ${ok ? "badge-ok" : "badge-neutral"}">${escapeHtml(st)}</span></td>
-            <td class="mono">${escapeHtml(g.context || "-")}</td>
+            <td>${routeBadge}</td>
             <td class="right">
               <button class="btn btn-sm btn-secondary" data-edit-gw="${escapeHtml(g.profile)}::${escapeHtml(g.name)}">编辑</button>
               <button class="btn btn-sm btn-danger" data-del-gw="${escapeHtml(g.profile)}::${escapeHtml(g.name)}">删除</button>
             </td>
           </tr>`;
         }).join("");
+
+      const feds = cfg.federation_peers || [];
+      $("fedBody").innerHTML = feds.length === 0
+        ? `<tr><td colspan="7" class="empty">暂无联邦域名配置</td></tr>`
+        : feds.map((f) => {
+          const outBadge = (f.enabled && f.allow_outbound) ? '<span class="badge badge-ok">放行</span>' : '<span class="badge badge-neutral">关闭</span>';
+          const inBadge = (f.enabled && f.allow_inbound) ? '<span class="badge badge-ok">放行</span>' : '<span class="badge badge-neutral">关闭</span>';
+          return `<tr>
+            <td class="mono"><strong>${escapeHtml(f.domain)}</strong></td>
+            <td class="mono">${escapeHtml(f.outbound_profile || "internal")}</td>
+            <td>${outBadge}</td>
+            <td>${inBadge}</td>
+            <td class="mono">${escapeHtml(f.dest_regex || "^([a-zA-Z0-9_.+-]+)$")}</td>
+            <td>${escapeHtml(f.note || "-")}</td>
+            <td class="right">
+              <button class="btn btn-sm btn-secondary" data-edit-fed="${escapeHtml(f.domain)}">编辑</button>
+              <button class="btn btn-sm btn-danger" data-del-fed="${escapeHtml(f.domain)}">删除</button>
+            </td>
+          </tr>`;
+        }).join("");
     } catch (e) {
-      toast(`加载网关失败: ${e.message}`, "err");
+      toast(`加载跨服互通配置失败: ${e.message}`, "err");
     }
   }
 
@@ -323,7 +370,24 @@
     $("gPing").value = gw ? (gw.ping || "30") : "30";
     $("gRegister").checked = gw ? !!gw.register : true;
     $("gCidFrom").checked = gw ? !!gw.caller_id_in_from : true;
+    const rt = gw && state.interconnect?.config?.gateway_routes?.find((x) => x.gateway_name === gw.name);
+    $("gAutoRoute").checked = gw ? !!rt : true;
+    $("gP2PMux").checked = rt ? !!rt.p2p_mux : true;
     $("gwModal").classList.remove("hidden");
+  }
+
+  function openFedModal(fed = null) {
+    state.editingFed = !!fed;
+    $("fedModalTitle").textContent = fed ? `编辑联邦域名: ${fed.domain}` : "新增联邦域名";
+    $("fDomain").value = fed ? fed.domain : "";
+    $("fDomain").readOnly = !!fed;
+    $("fProfile").value = fed ? (fed.outbound_profile || "internal") : "internal";
+    $("fDestRegex").value = fed ? (fed.dest_regex || "^([a-zA-Z0-9_.+-]+)$") : "^([a-zA-Z0-9_.+-]+)$";
+    $("fNote").value = fed ? (fed.note || "") : "";
+    $("fAllowOut").checked = fed ? !!fed.allow_outbound : true;
+    $("fAllowIn").checked = fed ? !!fed.allow_inbound : true;
+    $("fEnabled").checked = fed ? !!fed.enabled : true;
+    $("fedModal").classList.remove("hidden");
   }
 
   // --- Configs ---
@@ -516,7 +580,22 @@
     } catch (err) { toast(err.message, "err"); }
   });
 
-  // Gateways
+  // Gateways & Federation Interconnect
+  $("icSettingsForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/interconnect/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          local_domain: $("icLocalDomain").value.trim(),
+          local_ext_regex: $("icLocalExtRegex").value.trim(),
+        }),
+      });
+      toast("跨服设置已保存并同步 XML", "ok");
+      loadGateways();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
   $("btnNewGateway").addEventListener("click", () => openGatewayModal(null));
   $("gatewaysBody").addEventListener("click", async (e) => {
     const editBtn = e.target.closest("[data-edit-gw]");
@@ -529,9 +608,9 @@
     const delBtn = e.target.closest("[data-del-gw]");
     if (delBtn) {
       const [p, n] = delBtn.dataset.delGw.split("::");
-      if (!confirm(`确定删除网关 ${p}::${n}？(会先执行 killgw 再删除并 rescan)`)) return;
+      if (!confirm(`确定删除网关 ${p}::${n} 及其联动路由？(会先执行 killgw 再删除并 rescan)`)) return;
       try {
-        await api(`/api/gateways/${encodeURIComponent(p)}/${encodeURIComponent(n)}`, { method: "DELETE" });
+        await api(`/api/gateways/${encodeURIComponent(p)}/${encodeURIComponent(n)}?remove_route=1`, { method: "DELETE" });
         toast(`已删除网关 ${p}::${n}`, "ok");
         loadGateways();
       } catch (err) { toast(err.message, "err"); }
@@ -553,11 +632,53 @@
       ping: $("gPing").value.trim(),
       register: $("gRegister").checked,
       caller_id_in_from: $("gCidFrom").checked,
+      auto_route: $("gAutoRoute").checked,
+      p2p_mux: $("gP2PMux").checked,
     };
     try {
       const res = await api("/api/gateways", { method: "POST", body: JSON.stringify(payload) });
       $("gwModal").classList.add("hidden");
       toast(`网关 ${res.gateway.profile}::${res.gateway.name} 已保存并 rescan`, "ok");
+      loadGateways();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  $("btnNewFederation").addEventListener("click", () => openFedModal(null));
+  $("fedBody").addEventListener("click", async (e) => {
+    const editBtn = e.target.closest("[data-edit-fed]");
+    if (editBtn) {
+      const dom = editBtn.dataset.editFed;
+      const f = state.interconnect?.config?.federation_peers?.find((x) => x.domain === dom);
+      if (f) openFedModal(f);
+      return;
+    }
+    const delBtn = e.target.closest("[data-del-fed]");
+    if (delBtn) {
+      const dom = delBtn.dataset.delFed;
+      if (!confirm(`确定删除联邦域名 ${dom}？`)) return;
+      try {
+        await api(`/api/interconnect/federation/${encodeURIComponent(dom)}`, { method: "DELETE" });
+        toast(`已删除联邦域名 ${dom}`, "ok");
+        loadGateways();
+      } catch (err) { toast(err.message, "err"); }
+    }
+  });
+
+  $("fedForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const payload = {
+      domain: $("fDomain").value.trim(),
+      outbound_profile: $("fProfile").value,
+      dest_regex: $("fDestRegex").value.trim(),
+      note: $("fNote").value.trim(),
+      allow_outbound: $("fAllowOut").checked,
+      allow_inbound: $("fAllowIn").checked,
+      enabled: $("fEnabled").checked,
+    };
+    try {
+      const res = await api("/api/interconnect/federation", { method: "POST", body: JSON.stringify(payload) });
+      $("fedModal").classList.add("hidden");
+      toast(`联邦域名 ${res.peer.domain} 已保存并 reloadxml`, "ok");
       loadGateways();
     } catch (err) { toast(err.message, "err"); }
   });

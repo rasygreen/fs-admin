@@ -4,7 +4,7 @@ umask 022
 
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-0.1.2-1}"
+VERSION="${1:-0.1.3-1}"
 ARCH="${2:-arm64}"
 PKG="fs-admin"
 OUT_DEB="dist/${PKG}_${VERSION}_${ARCH}.deb"

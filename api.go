@@ -56,6 +56,14 @@ func (a *App) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/gateways", a.handleUpsertGateway)
 	mux.HandleFunc("DELETE /api/gateways/{profile}/{name}", a.handleDeleteGateway)
 
+	mux.HandleFunc("GET /api/interconnect", a.handleGetInterconnect)
+	mux.HandleFunc("PUT /api/interconnect/settings", a.handleSaveInterconnectSettings)
+	mux.HandleFunc("POST /api/interconnect/gateway-routes", a.handleUpsertGatewayRoute)
+	mux.HandleFunc("DELETE /api/interconnect/gateway-routes/{name}", a.handleDeleteGatewayRoute)
+	mux.HandleFunc("POST /api/interconnect/federation", a.handleUpsertFederationPeer)
+	mux.HandleFunc("DELETE /api/interconnect/federation/{domain}", a.handleDeleteFederationPeer)
+	mux.HandleFunc("POST /api/interconnect/sync", a.handleSyncInterconnect)
+
 	mux.HandleFunc("GET /api/configs", a.handleListConfigs)
 	mux.HandleFunc("GET /api/configs/file", a.handleReadConfig)
 	mux.HandleFunc("PUT /api/configs/file", a.handleWriteConfig)
@@ -105,6 +113,9 @@ func (a *App) loadLiveSofia(r *http.Request) (FSStatus, []SofiaProfile, []SofiaG
 
 func (a *App) defaultDomainWithFallback(regs []SofiaRegistration) string {
 	if d := a.store.DetectDefaultDomain(); d != "" {
+		return d
+	}
+	if d := a.store.DetectDomainFromProfiles(); d != "" {
 		return d
 	}
 	for _, r := range regs {
@@ -327,11 +338,10 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": id, "notes": notes})
 }
 
-func (a *App) handleListGateways(w http.ResponseWriter, r *http.Request) {
+func (a *App) mergedGateways(r *http.Request) ([]GatewaySummary, error) {
 	gws, err := a.store.ListGateways()
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
+		return nil, err
 	}
 	liveMap := map[string]SofiaGatewayState{}
 	if raw, err := a.fs.Exec(r.Context(), "sofia status"); err == nil {
@@ -346,7 +356,23 @@ func (a *App) handleListGateways(w http.ResponseWriter, r *http.Request) {
 			gws[i].LiveData = lv.Data
 		}
 	}
+	return gws, nil
+}
+
+func (a *App) handleListGateways(w http.ResponseWriter, r *http.Request) {
+	gws, err := a.mergedGateways(r)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"gateways": gws})
+}
+
+func (a *App) effectiveInterconnectDomain(cfg InterconnectConfig) string {
+	if strings.TrimSpace(cfg.LocalDomain) != "" {
+		return strings.TrimSpace(cfg.LocalDomain)
+	}
+	return a.defaultDomainWithFallback(nil)
 }
 
 func (a *App) handleUpsertGateway(w http.ResponseWriter, r *http.Request) {
@@ -361,6 +387,46 @@ func (a *App) handleUpsertGateway(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	notes := []string{}
+	if changed, err := a.store.EnsureProfileGatewaysInclude(gw.Profile); err != nil {
+		notes = append(notes, "hook warning: "+err.Error())
+	} else if changed {
+		notes = append(notes, fmt.Sprintf("enabled <gateways> include in sip_profiles/%s.xml", gw.Profile))
+	}
+	if req.AutoRoute {
+		cfg, err := a.store.LoadInterconnectConfig()
+		if err != nil {
+			notes = append(notes, "interconnect load warning: "+err.Error())
+		} else {
+			route := GatewayRoute{
+				GatewayName:  gw.Name,
+				Profile:      gw.Profile,
+				RemoteDomain: gw.Realm,
+				DestRegex:    defaultGatewayDestRegex,
+				P2PMux:       req.P2PMux,
+				Enabled:      true,
+			}
+			found := false
+			for i := range cfg.GatewayRoutes {
+				if cfg.GatewayRoutes[i].GatewayName == gw.Name {
+					route.DestRegex = cfg.GatewayRoutes[i].DestRegex
+					route.Note = cfg.GatewayRoutes[i].Note
+					cfg.GatewayRoutes[i] = route
+					found = true
+					break
+				}
+			}
+			if !found {
+				cfg.GatewayRoutes = append(cfg.GatewayRoutes, route)
+			}
+			if err := a.store.SaveInterconnectConfig(cfg); err != nil {
+				notes = append(notes, "interconnect save warning: "+err.Error())
+			} else if sr, err := a.store.SyncInterconnectXML(a.effectiveInterconnectDomain(cfg)); err != nil {
+				notes = append(notes, "sync warning: "+err.Error())
+			} else if len(sr.FilesWritten) > 0 {
+				notes = append(notes, "synced: "+strings.Join(sr.FilesWritten, ", "))
+			}
+		}
+	}
 	if existed {
 		if out, err := a.fs.KillGateway(r.Context(), gw.Profile, gw.Name); err != nil {
 			notes = append(notes, "killgw warning: "+err.Error())
@@ -396,6 +462,24 @@ func (a *App) handleDeleteGateway(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if r.URL.Query().Get("remove_route") == "1" {
+		if cfg, err := a.store.LoadInterconnectConfig(); err == nil {
+			filtered := make([]GatewayRoute, 0, len(cfg.GatewayRoutes))
+			for _, rt := range cfg.GatewayRoutes {
+				if rt.GatewayName != name {
+					filtered = append(filtered, rt)
+				}
+			}
+			if len(filtered) != len(cfg.GatewayRoutes) {
+				cfg.GatewayRoutes = filtered
+				if err := a.store.SaveInterconnectConfig(cfg); err == nil {
+					if sr, err := a.store.SyncInterconnectXML(a.effectiveInterconnectDomain(cfg)); err == nil && len(sr.FilesWritten) > 0 {
+						notes = append(notes, "synced: "+strings.Join(sr.FilesWritten, ", "))
+					}
+				}
+			}
+		}
+	}
 	if out, err := a.fs.ReloadXML(r.Context()); err != nil {
 		notes = append(notes, "reloadxml warning: "+err.Error())
 	} else {
@@ -407,6 +491,287 @@ func (a *App) handleDeleteGateway(w http.ResponseWriter, r *http.Request) {
 		notes = append(notes, "rescan: "+strings.TrimSpace(out))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": profile + "::" + name, "notes": notes})
+}
+
+// --- Cross-server Interconnect APIs ---
+
+func (a *App) handleGetInterconnect(w http.ResponseWriter, r *http.Request) {
+	cfg, err := a.store.LoadInterconnectConfig()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	gws, err := a.mergedGateways(r)
+	if err != nil {
+		gws = []GatewaySummary{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":           cfg,
+		"effective_domain": a.effectiveInterconnectDomain(cfg),
+		"hooks":            a.store.GetHookStatus(),
+		"gateways":         gws,
+	})
+}
+
+func (a *App) handleSaveInterconnectSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LocalDomain   string `json:"local_domain"`
+		LocalExtRegex string `json:"local_ext_regex"`
+	}
+	if err := readJSONBodyLenient(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	cfg, err := a.store.LoadInterconnectConfig()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cfg.LocalDomain = strings.TrimSpace(req.LocalDomain)
+	cfg.LocalExtRegex = strings.TrimSpace(req.LocalExtRegex)
+	if err := a.store.SaveInterconnectConfig(cfg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sr, err := a.store.SyncInterconnectXML(a.effectiveInterconnectDomain(cfg))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	notes := []string{}
+	if out, err := a.fs.ReloadXML(r.Context()); err != nil {
+		notes = append(notes, "reloadxml warning: "+err.Error())
+	} else {
+		notes = append(notes, "reloadxml: "+strings.TrimSpace(out))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": cfg, "sync": sr, "notes": notes})
+}
+
+func (a *App) handleUpsertGatewayRoute(w http.ResponseWriter, r *http.Request) {
+	var req GatewayRoute
+	if err := readJSONBodyLenient(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	req.GatewayName = strings.TrimSpace(req.GatewayName)
+	req.Profile = strings.TrimSpace(req.Profile)
+	req.RemoteDomain = strings.ToLower(strings.TrimSpace(req.RemoteDomain))
+	req.DestRegex = strings.TrimSpace(req.DestRegex)
+	if !reSafeID.MatchString(req.GatewayName) {
+		writeJSONError(w, http.StatusBadRequest, "invalid gateway_name")
+		return
+	}
+	if req.Profile == "" {
+		req.Profile = "internal"
+	}
+	if !reSafeProfile.MatchString(req.Profile) {
+		writeJSONError(w, http.StatusBadRequest, "invalid profile")
+		return
+	}
+	if err := validateDomain(req.RemoteDomain); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.DestRegex == "" {
+		req.DestRegex = defaultGatewayDestRegex
+	}
+	if err := validateRegex(req.DestRegex, "dest_regex"); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	cfg, err := a.store.LoadInterconnectConfig()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updated := false
+	for i := range cfg.GatewayRoutes {
+		if cfg.GatewayRoutes[i].GatewayName == req.GatewayName {
+			cfg.GatewayRoutes[i] = req
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		cfg.GatewayRoutes = append(cfg.GatewayRoutes, req)
+	}
+	if err := a.store.SaveInterconnectConfig(cfg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sr, err := a.store.SyncInterconnectXML(a.effectiveInterconnectDomain(cfg))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	notes := []string{}
+	if out, err := a.fs.ReloadXML(r.Context()); err != nil {
+		notes = append(notes, "reloadxml warning: "+err.Error())
+	} else {
+		notes = append(notes, "reloadxml: "+strings.TrimSpace(out))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "route": req, "updated": updated, "sync": sr, "notes": notes})
+}
+
+func (a *App) handleDeleteGatewayRoute(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PathValue("name"))
+	cfg, err := a.store.LoadInterconnectConfig()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	filtered := make([]GatewayRoute, 0, len(cfg.GatewayRoutes))
+	found := false
+	for _, rt := range cfg.GatewayRoutes {
+		if rt.GatewayName == name {
+			found = true
+			continue
+		}
+		filtered = append(filtered, rt)
+	}
+	if !found {
+		writeJSONError(w, http.StatusNotFound, "gateway route not found")
+		return
+	}
+	cfg.GatewayRoutes = filtered
+	if err := a.store.SaveInterconnectConfig(cfg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sr, err := a.store.SyncInterconnectXML(a.effectiveInterconnectDomain(cfg))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	notes := []string{}
+	if out, err := a.fs.ReloadXML(r.Context()); err != nil {
+		notes = append(notes, "reloadxml warning: "+err.Error())
+	} else {
+		notes = append(notes, "reloadxml: "+strings.TrimSpace(out))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": name, "sync": sr, "notes": notes})
+}
+
+func (a *App) handleUpsertFederationPeer(w http.ResponseWriter, r *http.Request) {
+	var req FederationPeer
+	if err := readJSONBodyLenient(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	req.Domain = strings.ToLower(strings.TrimSpace(req.Domain))
+	req.OutboundProfile = strings.TrimSpace(req.OutboundProfile)
+	req.DestRegex = strings.TrimSpace(req.DestRegex)
+	if err := validateDomain(req.Domain); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.OutboundProfile == "" {
+		req.OutboundProfile = "internal"
+	}
+	if !reSafeProfile.MatchString(req.OutboundProfile) {
+		writeJSONError(w, http.StatusBadRequest, "invalid outbound_profile")
+		return
+	}
+	if req.DestRegex == "" {
+		req.DestRegex = defaultFederationDestRegex
+	}
+	if err := validateRegex(req.DestRegex, "dest_regex"); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	cfg, err := a.store.LoadInterconnectConfig()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updated := false
+	for i := range cfg.FederationPeers {
+		if cfg.FederationPeers[i].Domain == req.Domain {
+			cfg.FederationPeers[i] = req
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		cfg.FederationPeers = append(cfg.FederationPeers, req)
+	}
+	if err := a.store.SaveInterconnectConfig(cfg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sr, err := a.store.SyncInterconnectXML(a.effectiveInterconnectDomain(cfg))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	notes := []string{}
+	if out, err := a.fs.ReloadXML(r.Context()); err != nil {
+		notes = append(notes, "reloadxml warning: "+err.Error())
+	} else {
+		notes = append(notes, "reloadxml: "+strings.TrimSpace(out))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "peer": req, "updated": updated, "sync": sr, "notes": notes})
+}
+
+func (a *App) handleDeleteFederationPeer(w http.ResponseWriter, r *http.Request) {
+	domain := strings.ToLower(strings.TrimSpace(r.PathValue("domain")))
+	cfg, err := a.store.LoadInterconnectConfig()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	filtered := make([]FederationPeer, 0, len(cfg.FederationPeers))
+	found := false
+	for _, f := range cfg.FederationPeers {
+		if f.Domain == domain {
+			found = true
+			continue
+		}
+		filtered = append(filtered, f)
+	}
+	if !found {
+		writeJSONError(w, http.StatusNotFound, "federation peer not found")
+		return
+	}
+	cfg.FederationPeers = filtered
+	if err := a.store.SaveInterconnectConfig(cfg); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sr, err := a.store.SyncInterconnectXML(a.effectiveInterconnectDomain(cfg))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	notes := []string{}
+	if out, err := a.fs.ReloadXML(r.Context()); err != nil {
+		notes = append(notes, "reloadxml warning: "+err.Error())
+	} else {
+		notes = append(notes, "reloadxml: "+strings.TrimSpace(out))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": domain, "sync": sr, "notes": notes})
+}
+
+func (a *App) handleSyncInterconnect(w http.ResponseWriter, r *http.Request) {
+	cfg, err := a.store.LoadInterconnectConfig()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	sr, err := a.store.SyncInterconnectXML(a.effectiveInterconnectDomain(cfg))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	notes := []string{}
+	if out, err := a.fs.ReloadXML(r.Context()); err != nil {
+		notes = append(notes, "reloadxml warning: "+err.Error())
+	} else {
+		notes = append(notes, "reloadxml: "+strings.TrimSpace(out))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sync": sr, "hooks": a.store.GetHookStatus(), "notes": notes})
 }
 
 func (a *App) handleListConfigs(w http.ResponseWriter, r *http.Request) {

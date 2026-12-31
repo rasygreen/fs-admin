@@ -371,3 +371,164 @@ func TestAuthRateLimiting(t *testing.T) {
 		t.Fatalf("other LAN IP got %d, want 200", recOther.Code)
 	}
 }
+
+func TestInterconnectHooksAndXMLGeneration(t *testing.T) {
+	tmp := t.TempDir()
+	store := NewConfigStore(tmp)
+
+	// Seed minimal dialplan/default.xml, dialplan/public.xml, sip_profiles/internal.xml
+	if err := store.WriteConfig("dialplan/default.xml", []byte("<include>\n  <context name=\"default\">\n    <extension name=\"local\"><condition field=\"destination_number\" expression=\"^1001$\"/></extension>\n  </context>\n</include>\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteConfig("dialplan/public.xml", []byte("<include><context name=\"public\"><X-PRE-PROCESS cmd=\"include\" data=\"public/*.xml\"/></context></include>\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteConfig("sip_profiles/internal.xml", []byte("<profile name=\"internal\">\n  <settings>\n    <param name=\"force-register-domain\" value=\"sip.a.example.com\"/>\n  </settings>\n</profile>\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	// EnsureProfileGatewaysInclude is idempotent
+	changed, err := store.EnsureProfileGatewaysInclude("internal")
+	if err != nil || !changed {
+		t.Fatalf("expected changed=true on first EnsureProfileGatewaysInclude, got %v err=%v", changed, err)
+	}
+	changed2, err := store.EnsureProfileGatewaysInclude("internal")
+	if err != nil || changed2 {
+		t.Fatalf("expected idempotent EnsureProfileGatewaysInclude, got %v err=%v", changed2, err)
+	}
+
+	cfg := InterconnectConfig{
+		LocalDomain:   "",
+		LocalExtRegex: `^(1\d{3})$`,
+		GatewayRoutes: []GatewayRoute{
+			{GatewayName: "peer_b", Profile: "internal", RemoteDomain: "sip.b.example.com", DestRegex: `^(\d+)$`, P2PMux: true, Enabled: true},
+		},
+		FederationPeers: []FederationPeer{
+			{Domain: "sip.c.example.com", OutboundProfile: "internal", DestRegex: `^([a-zA-Z0-9_.+-]+)$`, AllowOutbound: true, AllowInbound: true, Enabled: true},
+		},
+	}
+	if err := store.SaveInterconnectConfig(cfg); err != nil {
+		t.Fatalf("SaveInterconnectConfig: %v", err)
+	}
+	sr, err := store.SyncInterconnectXML("")
+	if err != nil {
+		t.Fatalf("SyncInterconnectXML: %v", err)
+	}
+	if len(sr.FilesWritten) != 3 {
+		t.Fatalf("expected 3 managed XML files written, got %v", sr.FilesWritten)
+	}
+
+	// Verify outbound hook appears before local extension in default.xml
+	defContent, _, err := store.ReadConfig("dialplan/default.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookIdx := strings.Index(defContent, "fs_admin_outbound/*.xml")
+	localIdx := strings.Index(defContent, `name="local"`)
+	if hookIdx < 0 || localIdx < 0 || hookIdx > localIdx {
+		t.Fatalf("expected outbound hook before local extension: hookIdx=%d localIdx=%d", hookIdx, localIdx)
+	}
+
+	// Verify managed outbound XML contains both gateway and federation rules with escaped domains
+	outXML, _, err := store.ReadConfig(outboundCrossServerFileRel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateXML([]byte(outXML)); err != nil {
+		t.Fatalf("outbound XML invalid: %v", err)
+	}
+	for _, want := range []string{`^sip\.b\.example\.com$`, `sofia/gateway/peer_b/$1`, `p2p_mux_no_sdp_rewrite=true`, `^sip\.c\.example\.com$`, `sofia/internal/sip:$1@${sip_req_host};transport=tls`, `nolocal:sip_h_X-Origin-Domain=sip.a.example.com`} {
+		if !strings.Contains(outXML, want) {
+			t.Errorf("outbound XML missing %q:\n%s", want, outXML)
+		}
+	}
+
+	// Verify trunk inbound XML and federation inbound whitelist
+	trunkXML, _, err := store.ReadConfig(trunkInboundFileRel)
+	if err != nil || !strings.Contains(trunkXML, "trunk_adopt_p2p_token") || validateXML([]byte(trunkXML)) != nil {
+		t.Fatalf("invalid trunk XML: err=%v\n%s", err, trunkXML)
+	}
+	fedXML, _, err := store.ReadConfig(publicFederationFileRel)
+	if err != nil || !strings.Contains(fedXML, `^(sip\.c\.example\.com)$`) || validateXML([]byte(fedXML)) != nil {
+		t.Fatalf("invalid federation XML: err=%v\n%s", err, fedXML)
+	}
+}
+
+func TestInterconnectHTTPAPI(t *testing.T) {
+	tmp := t.TempDir()
+	fakeCLI := filepath.Join(tmp, "fs_cli")
+	if err := os.WriteFile(fakeCLI, []byte("#!/bin/sh\necho '+OK'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := NewConfigStore(tmp)
+	_ = store.WriteConfig("dialplan/default.xml", []byte("<include><context name=\"default\"></context></include>\n"))
+	_ = store.WriteConfig("dialplan/public.xml", []byte("<include><context name=\"public\"><X-PRE-PROCESS cmd=\"include\" data=\"public/*.xml\"/></context></include>\n"))
+	_ = store.WriteConfig("sip_profiles/internal.xml", []byte("<profile name=\"internal\"><settings><param name=\"force-register-domain\" value=\"sip.a.example.com\"/></settings></profile>\n"))
+
+	app := &App{
+		fs:          NewFSClient(fakeCLI),
+		store:       store,
+		logPath:     filepath.Join(tmp, "freeswitch.log"),
+		listenAddr:  "127.0.0.1:8132",
+		authEnabled: false,
+		services:    []string{},
+	}
+	handler, err := newAppHandler(app, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create gateway with auto_route=true & p2p_mux=true
+	gwBody, _ := json.Marshal(GatewayRequest{
+		Profile:           "internal",
+		Name:              "peer_b",
+		Realm:             "sip.b.example.com",
+		Username:          "trunk_a",
+		Password:          "pw123",
+		Register:          true,
+		RegisterTransport: "tls",
+		AutoRoute:         true,
+		P2PMux:            true,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/gateways", bytes.NewReader(gwBody))
+	req.RemoteAddr = "192.168.1.50:1234"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/gateways got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Create federation peer
+	fedBody, _ := json.Marshal(FederationPeer{
+		Domain:          "sip.c.example.com",
+		OutboundProfile: "internal",
+		AllowOutbound:   true,
+		AllowInbound:    true,
+		Enabled:         true,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/interconnect/federation", bytes.NewReader(fedBody))
+	req.RemoteAddr = "192.168.1.50:1234"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/interconnect/federation got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify GET /api/interconnect reflects both
+	req = httptest.NewRequest(http.MethodGet, "/api/interconnect", nil)
+	req.RemoteAddr = "192.168.1.50:1234"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "peer_b") || !strings.Contains(rec.Body.String(), "sip.c.example.com") {
+		t.Fatalf("GET /api/interconnect unexpected: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Delete federation peer
+	req = httptest.NewRequest(http.MethodDelete, "/api/interconnect/federation/sip.c.example.com", nil)
+	req.RemoteAddr = "192.168.1.50:1234"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE federation got %d: %s", rec.Code, rec.Body.String())
+	}
+}

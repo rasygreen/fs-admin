@@ -30,7 +30,7 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="overview">总览与状态</button>
     <button class="tab" data-tab="users">分机用户</button>
-    <button class="tab" data-tab="gateways">跨服网关</button>
+    <button class="tab" data-tab="gateways">跨服互通</button>
     <button class="tab" data-tab="configs">XML 配置</button>
     <button class="tab" data-tab="logs">日志与控制台</button>
   </nav>
@@ -176,13 +176,37 @@
       </div>
     </section>
 
-    <!-- Gateways Tab -->
+    <!-- Gateways & Federation Tab -->
     <section id="tab-gateways" class="tab-panel">
       <div class="card">
         <div class="card-header">
           <div>
-            <h2>跨服 TLS 网关管理</h2>
-            <div class="muted">管理 <code>sip_profiles/internal/</code> 与 <code>internal-ipv6/</code> 下的网关 XML，保存后自动热重载并 <code>rescan</code></div>
+            <h2>跨服基础设置与 Hook 状态</h2>
+            <div class="muted">表单保存后会自动生成托管 XML（<code>dialplan/fs_admin_outbound/</code>、<code>from_peer_trunk.xml</code>、<code>public/00_fs_admin_federation.xml</code>）并热执行 <code>reloadxml</code></div>
+          </div>
+          <div id="hookStatusBar" class="services-bar"></div>
+        </div>
+        <form id="icSettingsForm" class="form-grid">
+          <label>
+            <span>本机 SIP 域名（留空自动识别）</span>
+            <input type="text" id="icLocalDomain" class="input mono" placeholder="如 sip.example.com">
+          </label>
+          <label>
+            <span>允许跨服呼入的本地分机正则</span>
+            <input type="text" id="icLocalExtRegex" class="input mono" value="^(1\d{3})$" placeholder="^(1\d{3})$">
+          </label>
+          <div class="full editor-footer" style="margin-top:0">
+            <span class="muted" id="icEffectiveDomain">当前生效域名: -</span>
+            <button type="submit" class="btn btn-primary">保存设置并同步 XML</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Gateway 模式（TLS + 密码鉴权）</h2>
+            <div class="muted">推荐用于自建/熟人服务器互连；支持自动联动出入站路由与跨服 <code>P2PMux</code> 直连打洞</div>
           </div>
           <button class="btn btn-primary" id="btnNewGateway">+ 新增网关</button>
         </div>
@@ -196,7 +220,7 @@
                 <th>用户名</th>
                 <th>传输</th>
                 <th>实时状态</th>
-                <th>Context</th>
+                <th>出站路由</th>
                 <th class="right">操作</th>
               </tr>
             </thead>
@@ -204,6 +228,37 @@
               <tr><td colspan="8" class="empty">暂无网关配置</td></tr>
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>联邦模式（Federation · SRV + TLS 域名白名单）</h2>
+            <div class="muted">无需共享网关账号，直接按 SIP 域名放行出站外呼与入站白名单</div>
+          </div>
+          <button class="btn btn-primary" id="btnNewFederation">+ 新增联邦域名</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>对端域名</th>
+                <th>出站 Profile</th>
+                <th>出站外呼</th>
+                <th>入站白名单</th>
+                <th>被叫号正则</th>
+                <th>备注</th>
+                <th class="right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="fedBody">
+              <tr><td colspan="7" class="empty">暂无联邦域名配置</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="muted" style="margin-top:10px">
+          提示：联邦<strong>出站</strong>保存后 <code>reloadxml</code> 即生效；联邦<strong>入站</strong>写入 <code>dialplan/public/00_fs_admin_federation.xml</code>，需有未鉴权外部/联邦入站入口路由到 <code>public</code> context（自建服务器互连推荐直接用上面的 Gateway 模式）。
         </div>
       </div>
     </section>
@@ -397,10 +452,52 @@
         <div class="full checkbox-row">
           <label><input type="checkbox" id="gRegister" checked> register=true</label>
           <label><input type="checkbox" id="gCidFrom" checked> caller-id-in-from=true</label>
+          <label><input type="checkbox" id="gAutoRoute" checked> 自动联动出入站拨号路由</label>
+          <label><input type="checkbox" id="gP2PMux" checked> 启用跨服 P2PMux 直连打洞</label>
         </div>
         <div class="full modal-footer">
           <button type="button" class="btn btn-secondary" data-close="gwModal">取消</button>
           <button type="submit" class="btn btn-primary">保存并 rescan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Federation Modal -->
+  <div id="fedModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="fedModalTitle">新增联邦域名</h3>
+        <button class="btn-icon" data-close="fedModal">×</button>
+      </div>
+      <form id="fedForm" class="form-grid">
+        <label>
+          <span>对端 SIP 域名 *</span>
+          <input type="text" id="fDomain" class="input mono" required placeholder="如 sip.c.example.com">
+        </label>
+        <label>
+          <span>出站 Profile</span>
+          <select id="fProfile" class="input">
+            <option value="internal">internal (IPv4 TLS)</option>
+            <option value="internal-ipv6">internal-ipv6 (IPv6 TLS)</option>
+          </select>
+        </label>
+        <label>
+          <span>被叫号正则</span>
+          <input type="text" id="fDestRegex" class="input mono" value="^([a-zA-Z0-9_.+-]+)$">
+        </label>
+        <label>
+          <span>备注</span>
+          <input type="text" id="fNote" class="input" placeholder="可选说明">
+        </label>
+        <div class="full checkbox-row">
+          <label><input type="checkbox" id="fAllowOut" checked> 允许出站外呼</label>
+          <label><input type="checkbox" id="fAllowIn" checked> 加入入站白名单</label>
+          <label><input type="checkbox" id="fEnabled" checked> 启用</label>
+        </div>
+        <div class="full modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="fedModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存并 reloadxml</button>
         </div>
       </form>
     </div>
