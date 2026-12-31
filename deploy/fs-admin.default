@@ -3,10 +3,10 @@
 
 # Auto-detect private RFC1918 IPv4 on this interface when FS_ADMIN_LISTEN is empty
 FS_ADMIN_IFACE=eth0
-FS_ADMIN_PORT=61842
+FS_ADMIN_PORT=8132
 
-# Optional explicit bind address (never use wildcard :61842 or 0.0.0.0)
-# FS_ADMIN_LISTEN=192.168.1.10:61842
+# Optional explicit bind address (never use wildcard :8132 or 0.0.0.0)
+# FS_ADMIN_LISTEN=192.168.1.10:8132
 
 # FreeSWITCH paths
 FS_ADMIN_CONF=/usr/local/freeswitch/etc/freeswitch

@@ -37,19 +37,19 @@ func TestIsRFC1918OrLoopbackIPv4(t *testing.T) {
 }
 
 func TestResolveListenAddrRejectsWildcard(t *testing.T) {
-	if _, _, err := resolveListenAddr(":61842", "eth0", 61842); err == nil {
-		t.Fatal("expected error for wildcard :61842")
+	if _, _, err := resolveListenAddr(":8132", "eth0", 8132); err == nil {
+		t.Fatal("expected error for wildcard :8132")
 	}
-	netw, addr, err := resolveListenAddr("192.168.1.10:61842", "eth0", 61842)
+	netw, addr, err := resolveListenAddr("192.168.1.10:8132", "eth0", 8132)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if netw != "tcp4" || addr != "192.168.1.10:61842" {
-		t.Fatalf("got (%s, %s), want (tcp4, 192.168.1.10:61842)", netw, addr)
+	if netw != "tcp4" || addr != "192.168.1.10:8132" {
+		t.Fatalf("got (%s, %s), want (tcp4, 192.168.1.10:8132)", netw, addr)
 	}
 	t.Setenv("FS_ADMIN_PORT", "")
-	if got := envOrDefaultInt("FS_ADMIN_PORT", 61842); got != 61842 {
-		t.Fatalf("envOrDefaultInt default = %d, want 61842", got)
+	if got := envOrDefaultInt("FS_ADMIN_PORT", 8132); got != 8132 {
+		t.Fatalf("envOrDefaultInt default = %d, want 8132", got)
 	}
 }
 
@@ -302,7 +302,7 @@ func TestAuthRateLimiting(t *testing.T) {
 		fs:          NewFSClient(filepath.Join(tmp, "fs_cli")),
 		store:       NewConfigStore(tmp),
 		logPath:     filepath.Join(tmp, "freeswitch.log"),
-		listenAddr:  "127.0.0.1:61842",
+		listenAddr:  "127.0.0.1:8132",
 		authEnabled: true,
 		services:    []string{},
 	}

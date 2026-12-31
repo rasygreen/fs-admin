@@ -15,10 +15,10 @@
 从 [GitHub Releases](../../releases) 下载最新 `fs-admin_<version>_arm64.deb` 后执行：
 
 ```bash
-sudo apt install ./fs-admin_0.1.1-1_arm64.deb
+sudo apt install ./fs-admin_0.1.2-1_arm64.deb
 ```
 
-安装后默认自动注册并启动 `fs-admin.service`，内网浏览器访问 `http://<服务器内网IPv4>:61842`（例如 `http://192.168.1.10:61842`）。
+安装后默认自动注册并启动 `fs-admin.service`，内网浏览器访问 `http://<服务器内网IPv4>:8132`（例如 `http://192.168.1.10:8132`）。
 
 首次安装若未设置 `FS_ADMIN_TOKEN`，会自动生成 24 位随机强密码写入 `/etc/default/fs-admin`（权限 `0600`，仅 `root` 可读），可通过以下命令查看或修改：
 
@@ -34,9 +34,9 @@ sudo systemctl restart fs-admin
 
 | 参数 / 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `-listen` / `FS_ADMIN_LISTEN` | 自动探测 | 显式监听地址（如 `192.168.1.10:61842`），留空则自动探测 `-iface` 上的私有 IPv4，绝不绑定 `0.0.0.0` 或 IPv6 |
+| `-listen` / `FS_ADMIN_LISTEN` | 自动探测 | 显式监听地址（如 `192.168.1.10:8132`），留空则自动探测 `-iface` 上的私有 IPv4，绝不绑定 `0.0.0.0` 或 IPv6 |
 | `-iface` / `FS_ADMIN_IFACE` | `eth0` | 自动探测私有 IPv4 的网卡 |
-| `-port` / `FS_ADMIN_PORT` | `61842` | 自动探测模式下的端口 |
+| `-port` / `FS_ADMIN_PORT` | `8132` | 自动探测模式下的端口 |
 | `-fs-conf` / `FS_ADMIN_CONF` | `/usr/local/freeswitch/etc/freeswitch` | FreeSWITCH 配置目录 |
 | `-fs-cli` / `FS_ADMIN_CLI` | `/usr/local/freeswitch/bin/fs_cli` | `fs_cli` 路径 |
 | `-fs-log` / `FS_ADMIN_LOG` | `/usr/local/freeswitch/var/log/freeswitch/freeswitch.log` | 日志路径 |
@@ -49,6 +49,6 @@ sudo systemctl restart fs-admin
 # 仅编译二进制 (arm64 + amd64)
 bash build.sh
 
-# 打包 Debian .deb（默认 0.1.1-1 arm64）
-bash scripts/build-deb.sh 0.1.1-1 arm64
+# 打包 Debian .deb（默认 0.1.2-1 arm64）
+bash scripts/build-deb.sh 0.1.2-1 arm64
 ```

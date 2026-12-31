@@ -358,7 +358,7 @@ func main() {
 	var (
 		listenFlag = flag.String("listen", envOrDefault("FS_ADMIN_LISTEN", ""), "explicit ip:port to listen on (empty = auto-detect LAN IPv4 on -iface)")
 		iface      = flag.String("iface", envOrDefault("FS_ADMIN_IFACE", "eth0"), "network interface used to auto-detect private IPv4")
-		port       = flag.Int("port", envOrDefaultInt("FS_ADMIN_PORT", 61842), "port when -listen is empty")
+		port       = flag.Int("port", envOrDefaultInt("FS_ADMIN_PORT", 8132), "port when -listen is empty")
 		fsConf     = flag.String("fs-conf", envOrDefault("FS_ADMIN_CONF", "/usr/local/freeswitch/etc/freeswitch"), "FreeSWITCH config directory")
 		fsCLI      = flag.String("fs-cli", envOrDefault("FS_ADMIN_CLI", "/usr/local/freeswitch/bin/fs_cli"), "path to fs_cli binary")
 		fsLog      = flag.String("fs-log", envOrDefault("FS_ADMIN_LOG", "/usr/local/freeswitch/var/log/freeswitch/freeswitch.log"), "path to FreeSWITCH log file")
