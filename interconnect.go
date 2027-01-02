@@ -19,7 +19,7 @@ const (
 	outboundCrossServerFileRel  = "dialplan/fs_admin_outbound/00_fs_admin_cross_server.xml"
 	trunkInboundFileRel         = "dialplan/from_peer_trunk.xml"
 	publicFederationFileRel     = "dialplan/public/00_fs_admin_federation.xml"
-	defaultLocalExtRegex        = `^(1\d{3})$`
+	defaultLocalExtRegex        = `^(.+)$`
 	defaultGatewayDestRegex     = `^(\d+)$`
 	defaultFederationDestRegex  = `^([a-zA-Z0-9_.+-]+)$`
 )
@@ -400,6 +400,9 @@ func renderFromPeerTrunkXML(cfg InterconnectConfig, effectiveDomain string) []by
 	b.WriteString("      </condition>\n")
 	b.WriteString("    </extension>\n")
 	b.WriteString("    <extension name=\"trunk_lookup_target\" continue=\"true\">\n")
+	if effectiveDomain != "" {
+		b.WriteString(fmt.Sprintf("      <condition field=\"${user_exists(id ${destination_number} %s)}\" expression=\"^true$\"/>\n", xmlAttr(effectiveDomain)))
+	}
 	b.WriteString(fmt.Sprintf("      <condition field=\"destination_number\" expression=\"%s\">\n", xmlAttr(extExpr)))
 	b.WriteString(fmt.Sprintf("        <action application=\"set\" data=\"target_contact=${sofia_contact(*/%s)}\" inline=\"true\"/>\n", xmlAttr(contactTarget)))
 	b.WriteString("      </condition>\n")
@@ -407,6 +410,9 @@ func renderFromPeerTrunkXML(cfg InterconnectConfig, effectiveDomain string) []by
 	b.WriteString("    <extension name=\"trunk_to_local_user_p2p\">\n")
 	b.WriteString("      <condition field=\"${p2p_mux_token}\" expression=\"^([0-9a-fA-F]{16})$\"/>\n")
 	b.WriteString("      <condition field=\"${target_contact}\" expression=\"p2pmux=([0-9]+)\"/>\n")
+	if effectiveDomain != "" {
+		b.WriteString(fmt.Sprintf("      <condition field=\"${user_exists(id ${destination_number} %s)}\" expression=\"^true$\"/>\n", xmlAttr(effectiveDomain)))
+	}
 	b.WriteString(fmt.Sprintf("      <condition field=\"destination_number\" expression=\"%s\">\n", xmlAttr(extExpr)))
 	b.WriteString("        <action application=\"set\" data=\"hangup_after_bridge=true\"/>\n")
 	b.WriteString("        <action application=\"set\" data=\"proxy_media=true\"/>\n")
@@ -416,6 +422,9 @@ func renderFromPeerTrunkXML(cfg InterconnectConfig, effectiveDomain string) []by
 	b.WriteString("      </condition>\n")
 	b.WriteString("    </extension>\n")
 	b.WriteString("    <extension name=\"trunk_to_local_user_relay\">\n")
+	if effectiveDomain != "" {
+		b.WriteString(fmt.Sprintf("      <condition field=\"${user_exists(id ${destination_number} %s)}\" expression=\"^true$\"/>\n", xmlAttr(effectiveDomain)))
+	}
 	b.WriteString(fmt.Sprintf("      <condition field=\"destination_number\" expression=\"%s\">\n", xmlAttr(extExpr)))
 	b.WriteString("        <action application=\"set\" data=\"hangup_after_bridge=true\"/>\n")
 	b.WriteString("        <action application=\"set\" data=\"proxy_media=true\"/>\n")
@@ -451,6 +460,9 @@ func renderPublicFederationXML(cfg InterconnectConfig, effectiveDomain string) [
 		expr := "^(" + strings.Join(domains, "|") + ")$"
 		b.WriteString("  <extension name=\"fs_admin_inbound_federation_whitelist\">\n")
 		b.WriteString(fmt.Sprintf("    <condition field=\"${sip_from_host}\" expression=\"%s\" break=\"on-false\"/>\n", xmlAttr(expr)))
+		if effectiveDomain != "" {
+			b.WriteString(fmt.Sprintf("    <condition field=\"${user_exists(id ${destination_number} %s)}\" expression=\"^true$\"/>\n", xmlAttr(effectiveDomain)))
+		}
 		b.WriteString(fmt.Sprintf("    <condition field=\"destination_number\" expression=\"%s\">\n", xmlAttr(extExpr)))
 		b.WriteString("      <action application=\"set\" data=\"hangup_after_bridge=true\"/>\n")
 		b.WriteString("      <action application=\"set\" data=\"proxy_media=true\"/>\n")

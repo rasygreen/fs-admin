@@ -400,7 +400,7 @@ func TestInterconnectHooksAndXMLGeneration(t *testing.T) {
 
 	cfg := InterconnectConfig{
 		LocalDomain:   "",
-		LocalExtRegex: `^(1\d{3})$`,
+		LocalExtRegex: "",
 		GatewayRoutes: []GatewayRoute{
 			{GatewayName: "peer_b", Profile: "internal", RemoteDomain: "sip.b.example.com", DestRegex: `^(\d+)$`, P2PMux: true, Enabled: true},
 		},
@@ -446,11 +446,11 @@ func TestInterconnectHooksAndXMLGeneration(t *testing.T) {
 
 	// Verify trunk inbound XML and federation inbound whitelist
 	trunkXML, _, err := store.ReadConfig(trunkInboundFileRel)
-	if err != nil || !strings.Contains(trunkXML, "trunk_adopt_p2p_token") || validateXML([]byte(trunkXML)) != nil {
+	if err != nil || !strings.Contains(trunkXML, "trunk_adopt_p2p_token") || !strings.Contains(trunkXML, `${user_exists(id ${destination_number} sip.a.example.com)}`) || !strings.Contains(trunkXML, `expression="^(.+)$"`) || validateXML([]byte(trunkXML)) != nil {
 		t.Fatalf("invalid trunk XML: err=%v\n%s", err, trunkXML)
 	}
 	fedXML, _, err := store.ReadConfig(publicFederationFileRel)
-	if err != nil || !strings.Contains(fedXML, `^(sip\.c\.example\.com)$`) || validateXML([]byte(fedXML)) != nil {
+	if err != nil || !strings.Contains(fedXML, `^(sip\.c\.example\.com)$`) || !strings.Contains(fedXML, `${user_exists(id ${destination_number} sip.a.example.com)}`) || !strings.Contains(fedXML, `expression="^(.+)$"`) || validateXML([]byte(fedXML)) != nil {
 		t.Fatalf("invalid federation XML: err=%v\n%s", err, fedXML)
 	}
 }
